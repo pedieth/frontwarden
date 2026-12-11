@@ -2,11 +2,11 @@
 
 ![Frontwarden](preview.png)
 
-Is your dapp frontend one DNS change away from a drain?
-
 Frontwarden scans and watches crypto frontends for hijack signals and alerts you on Telegram within minutes.
 
-**Live:** https://frontwarden.pages.dev · **Bot:** https://t.me/frontwarden_bot
+The source code is not published in this repo yet. It holds the project overview for now.
+
+Live: https://frontwarden.pages.dev · Bot: https://t.me/frontwarden_bot
 
 ## What it does
 
@@ -20,6 +20,10 @@ Frontwarden scans and watches crypto frontends for hijack signals and alerts you
 ## Built with
 
 Cloudflare Workers, Pages, KV, cron triggers, Telegram Bot API, RDAP, Certificate Transparency
+
+## License
+
+MIT, see `LICENSE`.
 
 ## Contact
 
