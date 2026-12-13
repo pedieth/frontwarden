@@ -63,6 +63,11 @@ for n in "${TARGETS[@]}"; do
   fi
   if [[ -f "state/$n.settings.json" ]]; then diff -q <(jq -S . "$L/settings.json") <(jq -S . "state/$n.settings.json") >/dev/null || die "$n: live bindings/settings changed since last deploy; review $L/settings.json"; fi
   echo "$n: live = known version $ACTIVE ($(sha256sum "$L/worker.js" | cut -c1-12))"
+  # secrets must stay secret_text (WEBHOOK_SECRET was plain_text until 2026-12-13); names/types only, never values
+  for s in $(jq -r --arg n "$n" '.[$n][]?' secret_bindings.json); do
+    t=$(jq -r --arg s "$s" '.bindings[] | select(.name==$s) | .type' "$L/settings.json")
+    [[ "$t" == secret_text ]] || die "$n: binding $s is '${t:-missing}', must be secret_text (secret_bindings.json). Fix it in Cloudflare first; deploy.sh never changes bindings."
+  done
 done
 
 # ---------------------------------------------------------------- 2. tests (hard gate)
@@ -71,6 +76,7 @@ node --test test/*.test.mjs 2>&1 | tee "/tmp/fw-test-$TS.log" | grep -E '^# (tes
 grep -q '^# fail 0' "/tmp/fw-test-$TS.log" || die "tests failed; not deploying (see /tmp/fw-test-$TS.log)"
 
 # ---------------------------------------------------------------- 3. pre-deploy latency baseline
+export FW_REQUIRE_BINDING_CHECK=1 CF_ACCOUNT_ID="$ACCOUNT"
 ./smoke.sh pre > "live/$TS/smoke-pre.json" || echo "warn: pre-deploy smoke had failures (recorded)"
 [[ -n "${DRY_RUN:-}" ]] && { echo "DRY_RUN: stopping before upload"; exit 0; }
 

@@ -1,0 +1,11 @@
+# The Workers have no npm dependencies; keep the pinned GitHub Actions current. PRs must pass ci.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    groups:
+      actions:
+        patterns: ["*"]

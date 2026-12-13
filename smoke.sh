@@ -5,9 +5,11 @@ usage: smoke.sh pre                       -> measure only, print JSON
 worker: unhijack | unhijack-monitor | all (default all).
 Env (optional): FW_SITE_URL, FW_MONITOR_URL (see WORKERS.md)."""
 import json, os, subprocess, sys, statistics, time
+HERE = os.path.dirname(os.path.abspath(__file__))
 
 SITE = os.environ.get("FW_SITE_URL", "https://frontwarden.pages.dev")
 MON = os.environ.get("FW_MONITOR_URL", "https://unhijack-monitor.pedieth.workers.dev")
+ACCOUNT_DEFAULT = ""  # repo copy: account id comes from CF_ACCOUNT_ID (see WORKERS.md)
 NX = "this-domain-does-not-exist-zzqq.com"
 mode = sys.argv[1] if len(sys.argv) > 1 else "pre"
 pre = json.load(open(sys.argv[2])) if mode == "post" and len(sys.argv) > 2 else {}
@@ -43,6 +45,31 @@ def check(name, cond, detail=""):
     if mode == "post" and not cond: out["failures"].append(f"{name} {detail}".strip())
 
 
+
+
+def check_secret_bindings(name):
+    """WEBHOOK_SECRET (and the other secrets) must stay secret_text: read binding names/types from the Cloudflare
+    settings API (read-only, values never read or printed). Needs CF_ACCOUNT_ID plus CF_API_TOKEN (or a proxy that
+    injects auth). Without them the check is skipped, unless FW_REQUIRE_BINDING_CHECK=1 (deploy.sh sets it)."""
+    want = json.load(open(os.path.join(HERE, "secret_bindings.json"))).get(name, [])
+    acct = os.environ.get("CF_ACCOUNT_ID", ACCOUNT_DEFAULT)
+    required = os.environ.get("FW_REQUIRE_BINDING_CHECK") == "1"
+    if not acct:
+        out["checks"][f"{name} secret bindings"] = "skipped (no CF_ACCOUNT_ID)"
+        if required: check(f"{name} secret bindings readable", False, "CF_ACCOUNT_ID not set")
+        return
+    cmd = ["curl", "-sS", "--max-time", "30", f"https://api.cloudflare.com/client/v4/accounts/{acct}/workers/scripts/{name}/settings"]
+    if os.environ.get("CF_API_TOKEN"): cmd[1:1] = ["-H", "Authorization: Bearer " + os.environ["CF_API_TOKEN"]]
+    try: r = json.loads(subprocess.run(cmd, capture_output=True, text=True).stdout or "{}")
+    except Exception: r = {}
+    if not r.get("success"):
+        out["checks"][f"{name} secret bindings"] = "skipped (Cloudflare API not readable from here)"
+        if required: check(f"{name} secret bindings readable", False, "Cloudflare settings API did not answer success")
+        return
+    types = {b.get("name"): b.get("type") for b in r["result"].get("bindings", [])}  # names and types only
+    out["bindings"] = out.get("bindings", {}) | {name: {n: types.get(n) for n in want}}
+    for n in want: check(f"{name} {n} is secret_text", types.get(n) == "secret_text", f"type={types.get(n)}")
+
 if worker in ("all", "unhijack"):
     c, b, h = lat("home", SITE + "/")
     check("home 200 + title", c == 200 and "<title>Frontwarden" in b, f"code={c}")
@@ -65,6 +92,7 @@ if worker in ("all", "unhijack"):
     c, t, b, h = get(SITE + "/api/scan?domain=localhost"); check("bad domain 400", c == 400, f"code={c}")
     c, t, b, h = get(SITE + "/v/uniswap.org"); check("verify page", c == 200 and "Frontwarden" in b, f"code={c}")
     c, t, b, h = get(SITE + "/"); check("security headers kept (Pages)", "content-security-policy" in h and "strict-transport-security" in h)
+    check_secret_bindings("unhijack")
 
 if worker in ("all", "unhijack-monitor"):
     c, b, h = lat("health", MON + "/health")
@@ -73,6 +101,8 @@ if worker in ("all", "unhijack-monitor"):
     out["health"] = hj
     check("health ok", c == 200 and hj.get("ok") is True and isinstance(hj.get("domains"), int), f"code={c} body={b[:100]}")
     c, t, b, h = get(MON + "/tg2"); check("tg2 GET not processed", c in (301, 302, 403, 404, 405), f"code={c}")
+    c, t, b, h = get(MON + "/admin/snap?k=&d=example.com"); check("admin route refuses an empty key", c in (302, 401, 403, 404, 405), f"code={c}")
+    check_secret_bindings("unhijack-monitor")
 
 print(json.dumps(out, indent=1))
 sys.exit(1 if out["failures"] else 0)

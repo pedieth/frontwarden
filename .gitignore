@@ -4,3 +4,4 @@ releases/
 node_modules/
 .dev.vars
 .env*
+__pycache__/
