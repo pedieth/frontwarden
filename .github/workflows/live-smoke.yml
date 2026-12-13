@@ -1,0 +1,23 @@
+# Read-only live smoke of https://frontwarden.pages.dev and the monitor Worker: GETs only, never calls
+# /admin/* with a key and never sends Telegram messages. Runs without any secret, so the Cloudflare
+# secret-binding check (WEBHOOK_SECRET is secret_text) is skipped here; deploy.sh and guard/smoke_all.sh run it.
+name: live-smoke
+
+on:
+  schedule:
+    - cron: "41 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Smoke (behaviour + absolute latency budget)
+        run: ./smoke.sh post | tee smoke.json | python3 -c 'import json,sys; d=json.load(sys.stdin); print("failures:", d["failures"] or "none")'
+      - if: always()
+        run: python3 -c 'import json; d=json.load(open("smoke.json")); [print(k, v) for k, v in d["checks"].items()]; raise SystemExit(1 if d["failures"] else 0)'

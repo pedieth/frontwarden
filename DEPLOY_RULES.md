@@ -14,6 +14,7 @@ How it's wired (checked against the Cloudflare API on 2026-12-13):
 6. **Bindings, secrets, crons and the compat date stay identical.** Uploads use `keep_bindings`. After each upload, deploy.sh compares binding names/types, a hash of the plain-text values, the cron list and the deployed code. If any differs, it rolls back.
 7. **Smoke + latency after every upload (`smoke.sh`), with auto-rollback.** It checks the homepage (200 + title), `/api/status/uniswap.org` (valid status, cached latency), that a nonexistent domain is **not** "secure" (API and badge), a real 404, /guide, /hero.webp, a bad domain → 400, /v/, that the Pages security headers are still there, and the monitor's `/health`. Latency fails if the median is above max(1.5× pre-deploy, pre + 0.4 s) or above 2.5 s.
 8. **When you change what a status means, bump the edge-cache namespace** (`cache.unhijack/tbN`, `vN`). Otherwise results the old code computed keep being served for up to 5 minutes. This caught the first deploy attempt.
+8b. **Secrets stay `secret_text`.** `secret_bindings.json` lists the bindings that must never be `plain_text` (`WEBHOOK_SECRET`, `TG_TOKEN`, `CERTSPOTTER_KEY` on the monitor; `CERTSPOTTER_KEY` on `unhijack`). deploy.sh refuses to deploy if live settings break this, and smoke.sh checks it again after upload (`FW_REQUIRE_BINDING_CHECK=1`; a failure rolls back). Only names and types are read, never values. deploy.sh never changes bindings: fix a wrong type in Cloudflare first.
 9. **Never send Telegram messages from tests or smoke.** Tests stub `fetch`, and smoke never calls `/admin/test-alert`.
 10. **Never delete KV data** while deploying. Dedup keys (`alerted:*`) and caches always carry `expirationTtl`.
 11. **Rollback by hand:** `POST /accounts/$CF_ACCOUNT_ID/workers/scripts/<name>/deployments` with `{"strategy":"percentage","versions":[{"version_id":"<id>","percentage":100}]}`. The ids are in `state/deploy_log.jsonl`.
@@ -21,3 +22,8 @@ How it's wired (checked against the Cloudflare API on 2026-12-13):
 ## Status semantics (F1, keep these)
 `ok/secure` only when every check is `ok:true`. `warn/changed` means it differs from the baseline. `bad/at risk` means drainer code or a blocklist hit. `unv/unverified` means some check couldn't run. `down/unreachable` means NXDOMAIN with no homepage. `unk` means an internal error.
 Baselines (`tb:base:*`) are written only for domains in `doms`, only from a complete, clean snapshot, and are never replaced by a lookup.
+
+## CI (GitHub Actions)
+- `ci.yml` runs on every push and PR. It syntax-checks both Workers, deploy.sh and smoke.sh, runs `node --test test/*.test.mjs`, checks that `patches/apply_fixes.py baseline` still reproduces `src/` byte for byte, and runs a gitleaks secret scan over the full history.
+- `codeql.yml` runs CodeQL (JS) on push, on PR and weekly. `live-smoke.yml` runs `./smoke.sh post` every 6 hours with no secrets, so the binding check is skipped there. `dependabot.yml` keeps the pinned actions current.
+- Branch protection that requires `test` and `gitleaks` to pass needs a repo admin to turn on (Settings → Rules → Rulesets). The automation token gets a 403.
