@@ -1,0 +1,28 @@
+{
+  "result": {
+    "placement": {},
+    "compatibility_date": "2026-11-01",
+    "compatibility_flags": [],
+    "usage_model": "standard",
+    "tags": [],
+    "tail_consumers": [],
+    "logpush": false,
+    "annotations": {
+      "workers/triggered_by": "upload"
+    },
+    "bindings": [
+      {
+        "name": "CERTSPOTTER_KEY",
+        "type": "secret_text"
+      },
+      {
+        "name": "KV",
+        "namespace_id": "<KV_NAMESPACE_ID>",
+        "type": "kv_namespace"
+      }
+    ]
+  },
+  "success": true,
+  "errors": [],
+  "messages": []
+}

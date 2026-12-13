@@ -1,0 +1,6 @@
+live/
+state/
+releases/
+node_modules/
+.dev.vars
+.env*
