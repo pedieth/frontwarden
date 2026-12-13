@@ -1,0 +1,19 @@
+{
+  "deployment": {
+    "id": "f57b9a2f-df4e-45eb-944b-d38f1f534dca",
+    "source": "api",
+    "strategy": "percentage",
+    "author_email": "<redacted>",
+    "annotations": {
+      "workers/message": "Automatic deployment on upload.",
+      "workers/triggered_by": "upload"
+    },
+    "versions": [
+      {
+        "version_id": "05a670e2-b8f2-4aa1-99f3-5c83a93555b6",
+        "percentage": 100
+      }
+    ],
+    "created_on": "2026-12-05T10:59:26.054582Z"
+  }
+}

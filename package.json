@@ -1,0 +1,2 @@
+{ "name": "frontwarden-workers", "private": true, "type": "module",
+  "scripts": { "test": "node --test test/*.test.mjs", "smoke": "./smoke.sh pre", "deploy": "./deploy.sh all" } }
