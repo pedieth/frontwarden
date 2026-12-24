@@ -293,6 +293,52 @@ function registrarKey(name) {
 // Registrars that publicly offer Registry Lock (verified product pages; others: ask)
 const REGLOCK_OFFER = { markmonitor: "MarkMonitor offers Registry Lock to its clients.", csc: "CSC offers Registry Lock (MultiLock).", comlaude: "Com Laude offers Registry Lock.", safenames: "Safenames offers Registry Lock.", cloudflare: "Cloudflare Registrar offers Registry Lock on Enterprise (Custom Domain Protection)." };
 
+// ---------- registrars with a recent, publicly confirmed breach ----------
+// Shared by the scanner and the monitor (injected into both by patches/apply_fixes.py).
+// Only breaches confirmed by the registrar itself or credible press, each with its source.
+// A domain is flagged for FLAG_DAYS after disclosure: long enough to rotate credentials, not forever.
+// Match: IANA registrar id from RDAP first, then the registrar name (RDAP fn / WHOIS "Registrar:").
+const REGISTRAR_BREACH_FLAG_DAYS = 180;
+const REGISTRAR_BREACHES = [
+  { id: "easydns-2026-11", name: "easyDNS", ianaIds: ["469"], re: /\beasydns\b/i, breached: "2026-11-25", disclosed: "2026-11-27",
+    summary: "easyDNS disclosed a breach on 27 Nov 2026: attackers got into its systems on 25 Nov and copied customer data.",
+    leaked: "names, emails, addresses, phone numbers, limited billing data (card last 4 and expiry), unsalted easyMail password hashes, and AWS keys customers stored for easyRoute53. easyDNS says control panel passwords and API keys were not exposed.",
+    source: "https://easydns.com/blog/2026/11/27/easydns-data-breach/",
+    extra: "If you stored an AWS key for easyRoute53, rotate it. Change any easyMail password." },
+  { id: "internetx-2026-12", name: "InterNetX", ianaIds: ["151"], re: /\binternetx\b/i, breached: "2026-12-05", disclosed: "2026-12-07",
+    summary: "InterNetX (AutoDNS) disclosed unauthorized access to its systems on 7 Dec 2026; attackers changed DNS records of individual customers.",
+    leaked: "DNS records of individual customers were manipulated (a brief change was reversed). All transfer auth codes were reset as a precaution.",
+    source: "https://domainnamewire.com/2026/12/07/internetx-reports-security-breach-goes-into-lockdown-mode/",
+    extra: "Compare your zone in AutoDNS with your own records, and treat any auth code issued before the reset as void." },
+  { id: "dominiospt-2026-12", name: "Dominios.pt", ianaIds: [], re: /\bdominios\.pt\b/i, breached: "2026-12-14", disclosed: "2026-12-22",
+    summary: "Dominios.pt confirmed on 22 Dec 2026 that customer data was accessed and taken in an incident detected on 14 Dec.",
+    leaked: "Customer Area usernames and (protected) passwords, plus names, emails, addresses, phone numbers, company names and support tickets sent since 21 Oct. All passwords and 2FA were reset.",
+    source: "https://www.rtp.pt/noticias/economia/tecnologica-dominiospt-alvo-de-ciberataque-que-acede-a-dados-pessoais-de-clientes_n1787254",
+    extra: "Set a new unique password and re-enrol 2FA from the official site; Dominios.pt never asks for passwords or codes by email, phone or SMS." },
+  { id: "above-2026-12", name: "Above.com", ianaIds: ["940"], re: /\babove\.com\b/i, breached: "2026-12-15", disclosed: "2026-12-22",
+    summary: "Above.com disclosed on 22 Dec 2026 that an attacker got into customer databases (found 15 Dec).",
+    leaked: "payment card numbers (encrypted, but the attacker likely got the key), contact details, emails, IP addresses and account balances. Passwords were force-reset and API keys are being replaced.",
+    source: "https://domainnamewire.com/2026/12/22/above-com-hacked-credit-card-numbers-stolen/",
+    extra: "Treat the card on file as compromised and replace it. Replace any Above.com API key." },
+];
+const REGISTRAR_BREACH_STEPS = [
+  "Change the registrar account password and turn on 2FA (a hardware key if offered); sign out other sessions and remove unknown users and API keys.",
+  "Confirm the domain still has its registrar lock / transfer lock (clientTransferProhibited) and that no transfer is pending.",
+  "Check that your nameservers and DS (DNSSEC) records are the ones you set, and watch for changes.",
+  "Expect phishing that uses the leaked contact details: the registrar won't ask for passwords or codes.",
+  "If the account controls a high-value domain, consider moving it to a registrar that offers Registry Lock.",
+];
+// -> null, or { ...breach, registrar, ianaId, until, advice[] } while the flag window is open
+function registrarBreach(registrar, ianaId, now = Date.now()) {
+  const id = ianaId == null ? "" : String(ianaId).trim(), name = String(registrar || "");
+  if (!id && !name) return null;
+  const b = REGISTRAR_BREACHES.find(x => (id && x.ianaIds.includes(id)) || (name && x.re.test(name)));
+  if (!b) return null;
+  const until = Date.parse(b.disclosed + "T00:00:00Z") + REGISTRAR_BREACH_FLAG_DAYS * 864e5;
+  if (now > until) return null;
+  const { re, ianaIds, ...pub } = b;
+  return { ...pub, registrar: name || b.name, ianaId: id || null, until: new Date(until).toISOString().slice(0, 10), advice: [...REGISTRAR_BREACH_STEPS, b.extra] };
+}
 // ---------- incidents (verified, with sources) ----------
 const INCIDENTS = {
   curve22: { t: "Curve Finance, Aug 2022: DNS at its provider (iwantmyname) was tampered with and curve.fi served a clone that asked for token approvals; about $570k stolen. Its second domain on a different DNS provider stayed safe.", u: "https://www.theblock.co/news/defi/2022-08-09-curve-finance-resolves-hack-from-earlier-today-162604" },
@@ -536,9 +582,10 @@ const ATTACK = {
   "lookalikes": "Lookalike domains with fresh certificates are used in ads, DMs and replies to send your users to a drainer.",
   "ct": "New certificates you didn't request are an early warning that someone controls your DNS.",
   "reglock-offer": "If your registrar can't apply Registry Lock, a single registrar account compromise is enough to move your NS.",
+  "registrar-breach": "After a registrar breach, attackers reuse leaked contact details, password hashes or API keys to phish or log in to customer accounts, then change nameservers or start a transfer.",
 };
 const INCIDENT_OF = { "reg-lock": "galxe23", "xfer-lock": "squarespace24", "ns-agree": "balancer23", "ns-diversity": "curve22", "dnssec": "curve22", "drainer": "balancer23", "sri": "ledger23", "csp": "badger21", "reglock-offer": "squarespace24", "secrets": "badger21" };
-const RISK = { drainer: 100, "reg-lock": 90, "ns-agree": 88, "xfer-lock": 85, takeover: 80, secrets: 78, "dns-consistency": 75, dnssec: 70, sri: 65, expiry: 64, csp: 55, caa: 50, mm: 48, lookalikes: 45, hsts: 40, "reglock-offer": 38, dmarc: 30, spf: 20, "ns-diversity": 18, sourcemaps: 12, sectxt: 8, ct: 5 };
+const RISK = { drainer: 100, "reg-lock": 90, "ns-agree": 88, "xfer-lock": 85, takeover: 80, secrets: 78, "dns-consistency": 75, dnssec: 70, sri: 65, expiry: 64, csp: 55, caa: 50, mm: 48, lookalikes: 45, hsts: 40, "reglock-offer": 38, dmarc: 30, spf: 20, "ns-diversity": 18, sourcemaps: 12, sectxt: 8, ct: 5, "registrar-breach": 60 };
 // ---------- live trust badge ----------
 const TB_LABEL = { ok: "secure", warn: "changed", bad: "at risk", unk: "checking", unv: "unverified", down: "unreachable" };
 const TB_COLOR = { ok: "#1fae6b", warn: "#e0a100", bad: "#e5484d", unk: "#6b7785", unv: "#6b7785", down: "#6b7785" };
@@ -547,9 +594,35 @@ async function isMonitored(env, d, site) {
   if (!env || !env.KV) return false;
   try { const doms = (await env.KV.get("doms", "json")) || []; return doms.includes(d) || doms.includes(site); } catch { return false; }
 }
+// Registrar for the status API: one fast RDAP lookup (no retries, 4 s), cached 6 h. Advisory only:
+// it never changes `status`. Unknown -> { checked: false }.
+async function registrarLookup(d, env) {
+  const root = regDomain(d), site = apex(d), tld = root.split(".").pop();
+  if (root !== site) return { checked: false, reason: "shared suffix: the suffix operator holds the registration" };
+  let ck = null, reg = null;
+  try { if (typeof caches !== "undefined" && caches.default) { ck = new Request(`https://cache.unhijack/reg1/${root}`); const hit = await caches.default.match(ck); if (hit) reg = await hit.json(); } } catch { ck = null; }
+  if (!reg) {
+    try {
+      let base = null; const c = env && env.KV ? await env.KV.get("iana-rdap", "json") : null;
+      if (c && c.m) base = c.m[tld] || null;
+      else { const r = await tfetch("https://data.iana.org/rdap/dns.json", {}, 4000); if (r.ok) { const j = await r.json(); for (const [t, u] of j.services || []) if (t.includes(tld)) base = u[0].replace(/\/?$/, "/"); } }
+      if (!base) return { checked: false, reason: `no RDAP service for .${tld}` };
+      const r = await tfetch(`${base}domain/${root}`, { headers: { accept: "application/rdap+json" }, redirect: "follow" }, 4000);
+      if (!r.ok) return { checked: false, reason: `RDAP HTTP ${r.status}` };
+      const j = await r.json(); reg = { registrar: null, ianaId: null };
+      for (const e of j.entities || []) if ((e.roles || []).includes("registrar")) {
+        const fn = (e.vcardArray?.[1] || []).find(x => x[0] === "fn"); reg.registrar = fn?.[3] || e.handle || null;
+        reg.ianaId = (e.publicIds || []).find(p => /iana/i.test(p.type))?.identifier || null;
+      }
+      if (ck) { try { await caches.default.put(ck, new Response(JSON.stringify(reg), { headers: { "cache-control": "max-age=21600" } })); } catch {} }
+    } catch { return { checked: false, reason: "RDAP unreachable" }; }
+  }
+  const b = registrarBreach(reg.registrar, reg.ianaId);
+  return { checked: true, registrar: reg.registrar, iana_id: reg.ianaId, flagged: !!b, breach: b ? { id: b.id, registrar: b.name, breached: b.breached, disclosed: b.disclosed, summary: b.summary, leaked: b.leaked, source: b.source, flagged_until: b.until, advice: b.advice } : null };
+}
 async function liveStatus(d, env) {
   const site = apex(d);
-  const [res, home, mm] = await Promise.all([multiResolve(site, ["NS"]), fetchHome(d), checkMM(d)]);
+  const [res, home, mm, rbreach] = await Promise.all([multiResolve(site, ["NS"]), fetchHome(d), checkMM(d), registrarLookup(d, env)]);
   const nsSets = Object.values(res).map(r => r && r.NS && r.NS.data ? r.NS.data.map(x => x.toLowerCase().replace(/\.$/, "")).sort().join(",") : null).filter(Boolean);
   const ns = [...new Set(nsSets.join(",").split(",").filter(Boolean))].sort();
   const nsAgree = new Set(nsSets).size <= 1;
@@ -590,10 +663,10 @@ async function liveStatus(d, env) {
   else if (checks.every(c => c.ok === true)) status = "ok";
   else status = "unv";
   const at = new Date();
-  return { domain: d, site, status, label: TB_LABEL[status], changes, checks, baselineAt: base ? base.at : null, baselineNew: fresh, monitoredBaseline: !!base, at: at.toISOString(), atMs: at.getTime() };
+  return { domain: d, site, status, label: TB_LABEL[status], changes, checks, registrar_breach: rbreach, baselineAt: base ? base.at : null, baselineNew: fresh, monitoredBaseline: !!base, at: at.toISOString(), atMs: at.getTime() };
 }
 async function cachedStatus(d, env, ctx) {
-  const cache = caches.default; const key = new Request(`https://cache.unhijack/tb2/${d}`);
+  const cache = caches.default; const key = new Request(`https://cache.unhijack/tb3/${d}`);
   const hit = await cache.match(key); if (hit) return hit.json();
   let s; try { s = await liveStatus(d, env); } catch (e) { s = { domain: d, status: "unk", label: TB_LABEL.unk, changes: [], checks: [], at: new Date().toISOString(), error: String(e && e.message || e).slice(0, 160) }; }
   if (s.status !== "unk") ctx.waitUntil(cache.put(key, new Response(JSON.stringify(s), { headers: { "cache-control": `max-age=${s.status === "unv" || s.status === "down" ? 60 : 300}` } })));
@@ -614,7 +687,7 @@ function verifyPage(s, origin) {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${tbEsc(s.domain)}: ${tbEsc(s.label)} · Frontwarden</title><link rel="icon" href="/favicon.svg"><meta name="robots" content="noindex">
 <style>body{margin:0;background:#0b0f12;color:#e8eef3;font:15px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}.w{max-width:620px;margin:0 auto;padding:28px 18px}a{color:#9fd8ff}.top{display:flex;align-items:center;gap:8px;text-decoration:none;color:#e8eef3;font-weight:800}.card{background:#11161b;border:1px solid #1f2a33;border-radius:14px;padding:20px;margin-top:18px}.st{border-left:5px solid ${c}}.dom{font-size:22px;font-weight:800;word-break:break-all}.h{color:${c};font-weight:800;font-size:18px;margin:6px 0}.m{color:#8a9aa8;font-size:13.5px;word-break:break-word}ul{list-style:none;padding:0;margin:0}li{display:flex;gap:12px;padding:10px 0;border-top:1px solid #1f2a33}li:first-child{border-top:0}.i{font-weight:900;width:16px}.warn{background:#2a1f05;border:1px solid #6b5100;border-radius:10px;padding:10px 12px;margin-top:12px;font-size:14px}code{display:block;background:#0b0f12;border:1px solid #1f2a33;border-radius:8px;padding:10px;font-size:12px;word-break:break-all;margin-top:8px}.btn{display:inline-block;background:#9fd8ff;color:#0b0f12;font-weight:750;text-decoration:none;padding:10px 14px;border-radius:10px;margin-top:14px;margin-right:8px}</style></head>
 <body><div class="w"><a class="top" href="/"><img src="/logo.svg" width="22" height="22" alt=""> Frontwarden</a>
-<div class="card st"><div class="m">Live check</div><div class="dom">${tbEsc(s.domain)}</div><div class="h">${head}</div><img src="/badge/${tbEsc(s.domain)}.svg" alt="" height="22">${ch}
+<div class="card st"><div class="m">Live check</div><div class="dom">${tbEsc(s.domain)}</div><div class="h">${head}</div><img src="/badge/${tbEsc(s.domain)}.svg" alt="" height="22">${ch}${s.registrar_breach && s.registrar_breach.flagged ? `<div class="m" style="margin-top:10px">Registrar notice: ${tbEsc(s.registrar_breach.breach.summary)} No sign this site was changed because of it. <a href="${tbEsc(s.registrar_breach.breach.source)}" target="_blank" rel="noopener">Source</a></div>` : ""}
 <div class="m" style="margin-top:10px">Checked ${tbEsc((s.at || "").replace("T", " ").slice(0, 16))} UTC${s.baselineAt ? ` · watching since ${tbEsc(s.baselineAt.slice(0, 10))}` : ""}. Refreshes every 5 minutes.</div></div>
 <div class="card"><ul>${rows}</ul></div>
 <div class="card"><b>Run this project?</b><div class="m">Put this badge on your site so users can verify you before they connect a wallet. It turns red on its own if your DNS or scripts are tampered with.</div><code>${embed}</code>
@@ -756,6 +829,19 @@ function fixFor(id, ctx) {
 }
 
 // ---------- part: registry ----------
+function breachCheck(info) {
+  const b = registrarBreach(info.registrar, info.ianaId);
+  const who = info.registrar || (info.ianaId ? "IANA " + info.ianaId : "");
+  const ev = `registrar: ${info.registrar || "unknown"}${info.ianaId ? " (IANA " + info.ianaId + ")" : ""}\nsource: ${info.source || "registry lookup"}`;
+  const list = "breaches on file: " + REGISTRAR_BREACHES.map(x => `${x.name} (disclosed ${x.disclosed})`).join(", ");
+  if (!b) return who ? mk("registrar-breach", "Registrar breach history", 0, "pass", `${who} is not on our list of registrars with a recently disclosed breach.`, "", ev + "\n" + list)
+    : mk("registrar-breach", "Registrar breach history", 0, "info", "The registry doesn't name the registrar, so it can't be matched against recent registrar breaches.", "Check your registrar's security notices, and keep 2FA and transfer lock on.", ev + "\n" + list);
+  return mk("registrar-breach", "Your registrar had a recent breach", 10, "warn",
+    `${b.summary} Exposed: ${b.leaked} This doesn't mean your domain was changed, but the account that controls it sits at this registrar.`,
+    b.advice.map((x, i) => `${i + 1}. ${x}`).join(" "),
+    `${ev}\nbreach: ${b.id}, disclosed ${b.disclosed}, flagged until ${b.until}\n${b.source}\n${list}`,
+    { incident: { t: b.summary, u: b.source }, breach: { id: b.id, name: b.name, disclosed: b.disclosed, source: b.source, until: b.until } });
+}
 async function partReg(d, env) {
   const info = await registryInfo(d, env);
   const ctx = { root: info.root, site: apex(d), registrar: info.registrar, registrarKey: registrarKey(info.registrar) };
@@ -790,7 +876,9 @@ async function partReg(d, env) {
     const offer = REGLOCK_OFFER[ctx.registrarKey];
     checks.push(mk("reglock-offer", "Can your registrar lock it?", 0, offer ? "info" : "warn", offer ? `${info.registrar}: ${offer}` : `${info.registrar || "Your registrar"} is not on our list of registrars known to offer Registry Lock.`, fixFor("reg-lock", ctx), `registrar: ${info.registrar || "unknown"}`));
   }
-  return { checks, meta: { root: info.root, registrar: info.registrar, registrarKey: ctx.registrarKey } };
+  checks.push(breachCheck(info));
+  const rb = checks[checks.length - 1].breach || null;
+  return { checks, meta: { root: info.root, registrar: info.registrar, registrarKey: ctx.registrarKey, registrarBreach: rb } };
 }
 
 // ---------- part: DNS ----------
@@ -1016,7 +1104,7 @@ export default {
       if (!d) return new Response(JSON.stringify({ error: "Enter a valid domain, like app.uniswap.org" }), { status: 400, headers: hdr });
       const part = url.searchParams.get("part") || "reg";
       if (!PARTS[part]) return new Response(JSON.stringify({ error: "bad part" }), { status: 400, headers: hdr });
-      const cache = caches.default; const key = new Request(`https://cache.unhijack/v3/${part}/${d}`);
+      const cache = caches.default; const key = new Request(`https://cache.unhijack/v4/${part}/${d}`);
       if (!url.searchParams.get("fresh")) { const hit = await cache.match(key); if (hit) return new Response(hit.body, { headers: hdr }); }
       let res;
       try { res = await PARTS[part](d, env); } catch (e) { res = { checks: [], meta: {}, retry: true, error: String(e && e.message || e).slice(0, 200) }; }

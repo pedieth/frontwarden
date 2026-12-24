@@ -2,8 +2,9 @@
 
 - `src/unhijack/worker.js` is the site + scanner worker (behind frontwarden.pages.dev). `src/unhijack-monitor/worker.js` is the cron + Telegram bot worker.
 - `baseline/` holds the code as pulled before the audit fixes (versions 05a670e2 / a387c15a). `releases/<worker>/<version_id>.js` holds every version deployed (`.rejected` = rolled back).
-- `patches/apply_fixes.py baseline src` regenerates `src/` from `baseline/` (fixes F1–F9, monitor dedup / 429 / safeEq).
-- `test/` has 38 regression tests (node:test, zero deps) that run against `src/`. `npm test`.
+- `patches/apply_fixes.py baseline src` regenerates `src/` from `baseline/` (fixes F1–F9, monitor dedup / 429 / safeEq, and the breached-registrar flag whose data lives in `patches/registrar_breaches.js`).
+- To add or retire a registrar breach: edit `patches/registrar_breaches.js` (source URL required), run `python3 patches/apply_fixes.py baseline src`, `npm test`, then `./deploy.sh all`. Flags expire 180 days after disclosure.
+- `test/` has 45 regression tests (node:test, zero deps) that run against `src/`. `npm test`.
 - `deploy.sh` and `smoke.sh` are described in DEPLOY_RULES.md. `state/deploy_log.jsonl` records deploy and rollback ids.
 - `live/<timestamp>/` has a pull snapshot per deploy run (code, binding names/types, crons, deployment, smoke JSON). Plain-text binding values are never written to disk.
 

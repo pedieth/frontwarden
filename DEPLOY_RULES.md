@@ -21,6 +21,7 @@ How it's wired (checked against the Cloudflare API on 2026-12-13):
 
 ## Status semantics (F1, keep these)
 `ok/secure` only when every check is `ok:true`. `warn/changed` means it differs from the baseline. `bad/at risk` means drainer code or a blocklist hit. `unv/unverified` means some check couldn't run. `down/unreachable` means NXDOMAIN with no homepage. `unk` means an internal error.
+`registrar_breach` (status JSON) is advisory and never changes `status`: `{checked, registrar, iana_id, flagged, breach}`; `checked:false` with a `reason` when RDAP was unavailable.
 Baselines (`tb:base:*`) are written only for domains in `doms`, only from a complete, clean snapshot, and are never replaced by a lookup.
 
 ## CI (GitHub Actions)
