@@ -2,17 +2,19 @@
 """Smoke + latency check for Frontwarden.
 usage: smoke.sh pre                       -> measure only, print JSON
        smoke.sh post <pre.json> [worker]  -> assert behaviour + latency vs pre, exit 1 on any failure
-worker: unhijack | unhijack-monitor | all (default all).
+worker: frontwarden | frontwarden-monitor | legacy | all (default all; legacy = the old unhijack* URLs, now proxies).
 Env (optional): FW_SITE_URL, FW_MONITOR_URL (see WORKERS.md)."""
 import json, os, subprocess, sys, statistics, time
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 SITE = os.environ.get("FW_SITE_URL", "https://frontwarden.pages.dev")
-MON = os.environ.get("FW_MONITOR_URL", "https://unhijack-monitor.pedieth.workers.dev")
+MON = os.environ.get("FW_MONITOR_URL", "https://frontwarden-monitor.pedieth.workers.dev")
+SCANNER = os.environ.get("FW_SCANNER_URL", "https://frontwarden.pedieth.workers.dev")
+OLD_SCANNER, OLD_MON = "https://unhijack.pedieth.workers.dev", "https://unhijack-monitor.pedieth.workers.dev"
 ACCOUNT_DEFAULT = ""  # repo copy: account id comes from CF_ACCOUNT_ID (see WORKERS.md)
 NX = "this-domain-does-not-exist-zzqq.com"
 mode = sys.argv[1] if len(sys.argv) > 1 else "pre"
-pre = json.load(open(sys.argv[2])) if mode == "post" and len(sys.argv) > 2 else {}
+pre = json.load(open(sys.argv[2])) if mode == "post" and len(sys.argv) > 2 and sys.argv[2] else {}
 worker = sys.argv[3] if len(sys.argv) > 3 else "all"
 out = {"mode": mode, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "latency": {}, "checks": {}, "failures": []}
 
@@ -70,7 +72,7 @@ def check_secret_bindings(name):
     out["bindings"] = out.get("bindings", {}) | {name: {n: types.get(n) for n in want}}
     for n in want: check(f"{name} {n} is secret_text", types.get(n) == "secret_text", f"type={types.get(n)}")
 
-if worker in ("all", "unhijack"):
+if worker in ("all", "frontwarden"):
     c, b, h = lat("home", SITE + "/")
     check("home 200 + title", c == 200 and "<title>Frontwarden" in b, f"code={c}")
     get(SITE + "/api/status/uniswap.org")  # warm the server-side cache
@@ -92,9 +94,15 @@ if worker in ("all", "unhijack"):
     c, t, b, h = get(SITE + "/api/scan?domain=localhost"); check("bad domain 400", c == 400, f"code={c}")
     c, t, b, h = get(SITE + "/v/uniswap.org"); check("verify page", c == 200 and "Frontwarden" in b, f"code={c}")
     c, t, b, h = get(SITE + "/"); check("security headers kept (Pages)", "content-security-policy" in h and "strict-transport-security" in h)
-    check_secret_bindings("unhijack")
+    check("CSP allows the renamed monitor", "https://frontwarden-monitor.pedieth.workers.dev" in h.get("content-security-policy", ""), "csp=" + h.get("content-security-policy", "")[:80])
+    c, t, b, h = get(SCANNER + "/api/status/uniswap.org")
+    try: sj = json.loads(b)
+    except Exception: sj = {}
+    check("scanner workers.dev status API", c == 200 and sj.get("status") in ("ok", "warn", "bad", "unv", "down", "unk"), f"code={c}")
+    c, t, b, h = get(SCANNER + "/badge/uniswap.org.svg"); check("scanner workers.dev badge", c == 200 and b.startswith("<svg"), f"code={c}")
+    check_secret_bindings("frontwarden")
 
-if worker in ("all", "unhijack-monitor"):
+if worker in ("all", "frontwarden-monitor"):
     c, b, h = lat("health", MON + "/health")
     try: hj = json.loads(b)
     except Exception: hj = {}
@@ -102,7 +110,19 @@ if worker in ("all", "unhijack-monitor"):
     check("health ok", c == 200 and hj.get("ok") is True and isinstance(hj.get("domains"), int), f"code={c} body={b[:100]}")
     c, t, b, h = get(MON + "/tg2"); check("tg2 GET not processed", c in (301, 302, 403, 404, 405), f"code={c}")
     c, t, b, h = get(MON + "/admin/snap?k=&d=example.com"); check("admin route refuses an empty key", c in (302, 401, 403, 404, 405), f"code={c}")
-    check_secret_bindings("unhijack-monitor")
+    check_secret_bindings("frontwarden-monitor")
+
+if worker in ("all", "legacy"):
+    # old Worker names stay up as thin proxies (legacy/proxy.js) for badges and status URLs embedded elsewhere
+    c, t, b, h = get(OLD_SCANNER + "/api/status/uniswap.org")
+    try: oj = json.loads(b)
+    except Exception: oj = {}
+    check("legacy status API still answers", c == 200 and oj.get("status") in ("ok", "warn", "bad", "unv", "down", "unk"), f"code={c}")
+    c, t, b, h = get(OLD_SCANNER + "/badge/uniswap.org.svg"); check("legacy badge still answers", c == 200 and b.startswith("<svg"), f"code={c}")
+    c, t, b, h = get(OLD_MON + "/health")
+    try: oh = json.loads(b)
+    except Exception: oh = {}
+    check("legacy monitor /health still answers", c == 200 and oh.get("ok") is True, f"code={c}")
 
 print(json.dumps(out, indent=1))
 sys.exit(1 if out["failures"] else 0)

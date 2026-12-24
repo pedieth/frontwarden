@@ -1189,6 +1189,19 @@ export default {
       // reply inline (works even before TG_TOKEN is set)
       return new Response(JSON.stringify({ method: "sendMessage", chat_id: chat, text: reply, parse_mode: "HTML", disable_web_page_preview: true }), { headers: { "content-type": "application/json" } });
     }
+    // move @frontwarden_bot's webhook to THIS Worker's /tg2 (needed when the Worker is renamed or moved).
+    // GET shows the current webhook, POST sets it. Gated by WEBHOOK_SECRET; the bot token is never echoed.
+    if (url.pathname === "/admin/webhook" && env.WEBHOOK_SECRET && env.TG_TOKEN && safeEq(url.searchParams.get("k") || "", env.WEBHOOK_SECRET)) {
+      const api = (m, body) => fetch(`https://api.telegram.org/bot${env.TG_TOKEN}/${m}`, body ? { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) } : undefined).then(r => r.json()).catch(e => ({ ok: false, description: String(e && e.message) }));
+      const pub = (i) => (i && i.ok && i.result) ? { url: i.result.url || "", pending: i.result.pending_update_count || 0, last_error: i.result.last_error_message || null, allowed_updates: i.result.allowed_updates || null } : { error: (i && i.description) || "unavailable" };
+      const before = await api("getWebhookInfo");
+      if (req.method !== "POST") return new Response(JSON.stringify({ current: pub(before) }), { headers: cors });
+      const body = { url: url.origin + "/tg2", secret_token: await tgSecret2(env), drop_pending_updates: false };
+      if (before && before.result && Array.isArray(before.result.allowed_updates)) body.allowed_updates = before.result.allowed_updates;
+      const set = await api("setWebhook", body);
+      const after = await api("getWebhookInfo");
+      return new Response(JSON.stringify({ set: !!(set && set.ok), error: set && set.ok ? null : (set && set.description) || "failed", before: pub(before), after: pub(after) }), { headers: cors });
+    }
     if (url.pathname === "/admin/run" && env.WEBHOOK_SECRET && url.searchParams.get("k") === env.WEBHOOK_SECRET) {
       return new Response(JSON.stringify(await cron(env, +(url.searchParams.get("t") || Date.now()))), { headers: cors });
     }

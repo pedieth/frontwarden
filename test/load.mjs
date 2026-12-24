@@ -9,8 +9,8 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const SRC_DIR = process.env.FW_SRC_DIR || join(ROOT, "src");
 
 const EXPOSE = {
-  unhijack: ["liveStatus", "cachedStatus", "scriptSrcs", "stripHtmlComments", "inlineScripts", "badgeSVG", "verifyPage", "reportPage", "checkMM", "PAGE", "GUIDE", "TB_LABEL", "registrarBreach", "breachCheck", "registrarLookup", "REGISTRAR_BREACHES"],
-  "unhijack-monitor": ["alertChats", "tg", "tgSecret2", "cron", "diff", "scriptSrcs", "stripHtmlComments", "checkMM", "registrarBreach", "breachAlertFor", "alertText", "summary"],
+  frontwarden: ["liveStatus", "cachedStatus", "scriptSrcs", "stripHtmlComments", "inlineScripts", "badgeSVG", "verifyPage", "reportPage", "checkMM", "PAGE", "GUIDE", "TB_LABEL", "registrarBreach", "breachCheck", "registrarLookup", "REGISTRAR_BREACHES"],
+  "frontwarden-monitor": ["alertChats", "tg", "tgSecret2", "cron", "diff", "scriptSrcs", "stripHtmlComments", "checkMM", "registrarBreach", "breachAlertFor", "alertText", "summary"],
 };
 
 let n = 0;

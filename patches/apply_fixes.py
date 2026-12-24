@@ -4,7 +4,8 @@ to the LIVE worker sources. Every anchor must match exactly the expected number 
 otherwise the script aborts (live code drifted -> re-review before deploying).
 
 usage: apply_fixes.py <pristine_dir> <out_dir>
-  <pristine_dir>/{unhijack,unhijack-monitor}/worker.js  (as pulled from Cloudflare)
+  <pristine_dir>/{frontwarden,frontwarden-monitor}/worker.js  (as pulled from Cloudflare when the Workers were
+  still named unhijack / unhijack-monitor; renamed 2026-12-24)
 """
 import json, re, sys, pathlib
 
@@ -377,8 +378,35 @@ def breach_monitor(s):
     return s
 
 
+
+# ---------------------------------------------------------------- rename (2026-12-24): Workers unhijack -> frontwarden
+# The site's "bot online" check now calls the renamed monitor. The old Workers stay up as thin proxies (legacy/).
+def rename_scanner(s):
+    return rep(s, 'fetch(\\"https://unhijack-monitor.pedieth.workers.dev/health\\")', 'fetch(\\"https://frontwarden-monitor.pedieth.workers.dev/health\\")', 1, "health-link")
+
+
+WEBHOOK_ROUTE = r'''    // move @frontwarden_bot's webhook to THIS Worker's /tg2 (needed when the Worker is renamed or moved).
+    // GET shows the current webhook, POST sets it. Gated by WEBHOOK_SECRET; the bot token is never echoed.
+    if (url.pathname === "/admin/webhook" && env.WEBHOOK_SECRET && env.TG_TOKEN && safeEq(url.searchParams.get("k") || "", env.WEBHOOK_SECRET)) {
+      const api = (m, body) => fetch(`https://api.telegram.org/bot${env.TG_TOKEN}/${m}`, body ? { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) } : undefined).then(r => r.json()).catch(e => ({ ok: false, description: String(e && e.message) }));
+      const pub = (i) => (i && i.ok && i.result) ? { url: i.result.url || "", pending: i.result.pending_update_count || 0, last_error: i.result.last_error_message || null, allowed_updates: i.result.allowed_updates || null } : { error: (i && i.description) || "unavailable" };
+      const before = await api("getWebhookInfo");
+      if (req.method !== "POST") return new Response(JSON.stringify({ current: pub(before) }), { headers: cors });
+      const body = { url: url.origin + "/tg2", secret_token: await tgSecret2(env), drop_pending_updates: false };
+      if (before && before.result && Array.isArray(before.result.allowed_updates)) body.allowed_updates = before.result.allowed_updates;
+      const set = await api("setWebhook", body);
+      const after = await api("getWebhookInfo");
+      return new Response(JSON.stringify({ set: !!(set && set.ok), error: set && set.ok ? null : (set && set.description) || "failed", before: pub(before), after: pub(after) }), { headers: cors });
+    }
+'''
+
+
+def rename_monitor(s):
+    return rep(s, '    if (url.pathname === "/admin/run" && env.WEBHOOK_SECRET', WEBHOOK_ROUTE + '    if (url.pathname === "/admin/run" && env.WEBHOOK_SECRET', 1, "admin-webhook")
+
+
 out_dir.mkdir(parents=True, exist_ok=True)
-for name, fn in (("unhijack", lambda x: breach_scanner(scanner(x))), ("unhijack-monitor", lambda x: breach_monitor(monitor(x)))):
+for name, fn in (("frontwarden", lambda x: rename_scanner(breach_scanner(scanner(x)))), ("frontwarden-monitor", lambda x: rename_monitor(breach_monitor(monitor(x))))):
     s = (src_dir / name / "worker.js").read_text()
     o = fn(s)
     (out_dir / name).mkdir(parents=True, exist_ok=True)

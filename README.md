@@ -24,8 +24,8 @@ Cloudflare Workers, Pages, KV, cron triggers, Telegram Bot API, RDAP, Certificat
 
 ## Repo layout
 
-- `src/unhijack/worker.js`: the site and scanner Worker (behind frontwarden.pages.dev)
-- `src/unhijack-monitor/worker.js`: the cron and Telegram bot Worker
+- `src/frontwarden/worker.js`: the site and scanner Worker (behind frontwarden.pages.dev)
+- `src/frontwarden-monitor/worker.js`: the cron and Telegram bot Worker
 - `test/`: regression tests (node:test, zero dependencies)
 - `deploy.sh`, `smoke.sh`: deploy and live checks, see [DEPLOY_RULES.md](DEPLOY_RULES.md) and [WORKERS.md](WORKERS.md)
 
