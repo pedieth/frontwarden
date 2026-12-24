@@ -32,7 +32,7 @@ async function call(W, path, env, net) {
 }
 
 test("breach list: every entry is sourced, dated and says what leaked", async () => {
-  const W = await loadWorker("unhijack");
+  const W = await loadWorker("frontwarden");
   const L = W.__t.REGISTRAR_BREACHES;
   assert.deepEqual(L.map(b => b.name).sort(), ["Above.com", "Dominios.pt", "InterNetX", "easyDNS"]);
   for (const b of L) {
@@ -42,7 +42,7 @@ test("breach list: every entry is sourced, dated and says what leaked", async ()
 });
 
 test("breach match: by IANA id or registrar name; no false matches; window closes", async () => {
-  const W = await loadWorker("unhijack"); const rb = W.__t.registrarBreach;
+  const W = await loadWorker("frontwarden"); const rb = W.__t.registrarBreach;
   assert.equal(rb("Above.com Pty Ltd.", "940", NOW).id, "above-2026-12");
   assert.equal(rb(null, "151", NOW).id, "internetx-2026-12");
   assert.equal(rb("InterNetX GmbH", null, NOW).id, "internetx-2026-12");
@@ -59,7 +59,7 @@ test("breach match: by IANA id or registrar name; no false matches; window close
 test("scan (reg part): domain at a breached registrar gets a weighted warning with advice and source", async () => {
   pin();
   try {
-    const W = await loadWorker("unhijack");
+    const W = await loadWorker("frontwarden");
     const j = await (await call(W, "/api/scan?domain=parked.example&part=reg", { KV: memKV() }, fakeNet(site("parked.example", "Above.com Pty Ltd.", "940")))).json();
     const c = j.checks.find(x => x.id === "registrar-breach");
     assert.ok(c, JSON.stringify(j.checks.map(x => x.id)));
@@ -74,7 +74,7 @@ test("scan (reg part): domain at a breached registrar gets a weighted warning wi
 test("scan (reg part): registrar not on the list -> unscored pass, grade untouched", async () => {
   pin();
   try {
-    const W = await loadWorker("unhijack");
+    const W = await loadWorker("frontwarden");
     const j = await (await call(W, "/api/scan?domain=good.example&part=reg", { KV: memKV() }, fakeNet(site("good.example", "Cloudflare, Inc.", "1910")))).json();
     const c = j.checks.find(x => x.id === "registrar-breach");
     assert.equal(c.state, "pass"); assert.equal(c.weight, 0); assert.equal(j.meta.registrarBreach, null);
@@ -84,7 +84,7 @@ test("scan (reg part): registrar not on the list -> unscored pass, grade untouch
 test("status API: registrar_breach field is exposed and never changes the badge status", async () => {
   pin();
   try {
-    const W = await loadWorker("unhijack");
+    const W = await loadWorker("frontwarden");
     const st = await (await call(W, "/api/status/parked.example", { KV: memKV() }, fakeNet(site("parked.example", "Above.com Pty Ltd.", "940")))).json();
     assert.equal(st.status, "ok", JSON.stringify(st.checks));
     assert.equal(st.registrar_breach.checked, true); assert.equal(st.registrar_breach.flagged, true);
@@ -108,7 +108,7 @@ const tgLog = () => { const sent = []; return { sent, telegram: async (url, init
 test("monitor: watched domain on a breached registrar alerts once per breach (not every 5 min), key expires", async () => {
   pin();
   try {
-    const W = await loadWorker("unhijack-monitor"); const t = tgLog();
+    const W = await loadWorker("frontwarden-monitor"); const t = tgLog();
     globalThis.fetch = fakeNet({ telegram: t.telegram, ns: { "parked.example": ["ada.ns.cloudflare.com."] }, pages: { "https://parked.example/": "<html>ok</html>" } });
     const snap = { d: "parked.example", ok: { ns: true, reg: true }, ns: ["ada.ns.cloudflare.com"], reg: { status: ["clienttransferprohibited"], registrar: "Above.com Pty Ltd.", ianaId: "940", expiry: "2030-01-01T00:00:00Z" }, at: 1 };
     const KV = memKV({ doms: ["parked.example"], "dom:parked.example": { chats: [111], snap } });
@@ -125,7 +125,7 @@ test("monitor: watched domain on a breached registrar alerts once per breach (no
 });
 
 test("monitor: registrar not on the list -> no breach alert; summary mentions a flagged registrar", async () => {
-  const W = await loadWorker("unhijack-monitor");
+  const W = await loadWorker("frontwarden-monitor");
   assert.equal(W.__t.breachAlertFor("good.example", { ok: { reg: true }, reg: { registrar: "Cloudflare, Inc.", ianaId: "1910", status: [] } }, NOW), null);
   assert.equal(W.__t.breachAlertFor("good.example", { ok: {}, reg: null }, NOW), null);
   pin();

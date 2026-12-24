@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import vm from "node:vm";
 import { loadWorker } from "./load.mjs";
 
-const W = await loadWorker("unhijack");
+const W = await loadWorker("frontwarden");
 const scripts = (html) => [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => m[1]);
 const PAGE_SCRIPTS = scripts(W.__t.PAGE);
 const SCANNER = PAGE_SCRIPTS.find(s => s.includes("function summarize("));

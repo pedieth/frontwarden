@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Frontwarden deploy: pull live -> drift check -> tests -> upload -> verify config -> smoke+latency -> auto-rollback.
-# usage: ./deploy.sh unhijack|unhijack-monitor|all      (DRY_RUN=1 stops before upload)
+# usage: ./deploy.sh frontwarden|frontwarden-monitor|all      (DRY_RUN=1 stops before upload)
+# (Workers renamed from unhijack / unhijack-monitor on 2026-12-24; the old names run legacy/proxy.js, see legacy/deploy_legacy.sh)
 # Env: CF_ACCOUNT_ID (required), CF_API_TOKEN (optional if a proxy injects auth). See WORKERS.md.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -8,8 +9,8 @@ ACCOUNT="${CF_ACCOUNT_ID:?set CF_ACCOUNT_ID (Cloudflare account id, see WORKERS.
 API="https://api.cloudflare.com/client/v4/accounts/$ACCOUNT"
 AUTH=(); [[ -n "${CF_API_TOKEN:-}" ]] && AUTH=(-H "Authorization: Bearer $CF_API_TOKEN")
 TS=$(date -u +%Y%m%dT%H%M%SZ)
-TARGETS=("$@"); [[ ${#TARGETS[@]} -eq 0 ]] && { echo "usage: $0 unhijack|unhijack-monitor|all"; exit 2; }
-[[ "${TARGETS[0]}" == all ]] && TARGETS=(unhijack-monitor unhijack)
+TARGETS=("$@"); [[ ${#TARGETS[@]} -eq 0 ]] && { echo "usage: $0 frontwarden|frontwarden-monitor|all"; exit 2; }
+[[ "${TARGETS[0]}" == all ]] && TARGETS=(frontwarden-monitor frontwarden)
 
 cf() { curl -sS --fail-with-body "${AUTH[@]}" "$@"; }
 die() { echo "ABORT: $*" >&2; exit 1; }
@@ -71,7 +72,7 @@ for n in "${TARGETS[@]}"; do
 done
 
 # ---------------------------------------------------------------- 2. tests (hard gate)
-for n in unhijack unhijack-monitor; do sed 's#^import { connect } from "cloudflare:sockets";#const connect=null;#' "src/$n/worker.js" > "/tmp/fwchk-$n.mjs"; node --check "/tmp/fwchk-$n.mjs" || die "syntax error in src/$n/worker.js"; done
+for n in frontwarden frontwarden-monitor; do sed 's#^import { connect } from "cloudflare:sockets";#const connect=null;#' "src/$n/worker.js" > "/tmp/fwchk-$n.mjs"; node --check "/tmp/fwchk-$n.mjs" || die "syntax error in src/$n/worker.js"; done
 node --test test/*.test.mjs 2>&1 | tee "/tmp/fw-test-$TS.log" | grep -E '^# (tests|pass|fail)'
 grep -q '^# fail 0' "/tmp/fw-test-$TS.log" || die "tests failed; not deploying (see /tmp/fw-test-$TS.log)"
 

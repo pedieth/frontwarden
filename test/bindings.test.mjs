@@ -11,10 +11,10 @@ const policy = JSON.parse(fs.readFileSync(path.join(ROOT, "secret_bindings.json"
 const SECRETISH = /(SECRET|TOKEN|KEY|PASSWORD)$/;
 
 test("WEBHOOK_SECRET, TG_TOKEN and CERTSPOTTER_KEY must be secret_text on the monitor", () => {
-  for (const n of ["WEBHOOK_SECRET", "TG_TOKEN", "CERTSPOTTER_KEY"]) assert.ok(policy["unhijack-monitor"].includes(n), n + " missing from secret_bindings.json");
+  for (const n of ["WEBHOOK_SECRET", "TG_TOKEN", "CERTSPOTTER_KEY"]) assert.ok(policy["frontwarden-monitor"].includes(n), n + " missing from secret_bindings.json");
 });
 
-for (const w of ["unhijack", "unhijack-monitor"]) test(`every secret-looking env binding used by ${w} is in the secret_text policy`, () => {
+for (const w of ["frontwarden", "frontwarden-monitor"]) test(`every secret-looking env binding used by ${w} is in the secret_text policy`, () => {
   const src = fs.readFileSync(path.join(ROOT, "src", w, "worker.js"), "utf8");
   const used = [...new Set([...src.matchAll(/env\.([A-Z_][A-Z0-9_]*)/g)].map(m => m[1]))].filter(n => SECRETISH.test(n));
   assert.ok(used.length > 0);

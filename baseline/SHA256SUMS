@@ -1,2 +1,2 @@
-5bb59aa4589188b070dafb4e452a24ec84ec09c291bba38bc2b88a2e48cc1381  baseline/unhijack-monitor/worker.js
-cad832ed5bc9c3d768ccfd509d9bb52313a1fe1a1d8251fe47c4cf9020307614  baseline/unhijack/worker.js
+5bb59aa4589188b070dafb4e452a24ec84ec09c291bba38bc2b88a2e48cc1381  baseline/frontwarden-monitor/worker.js
+cad832ed5bc9c3d768ccfd509d9bb52313a1fe1a1d8251fe47c4cf9020307614  baseline/frontwarden/worker.js
