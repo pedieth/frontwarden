@@ -62,7 +62,7 @@ test("scan (reg part): domain at a breached registrar gets a weighted warning wi
     const c = j.checks.find(x => x.id === "registrar-breach");
     assert.ok(c, JSON.stringify(j.checks.map(x => x.id)));
     assert.equal(c.state, "warn"); assert.equal(c.weight, 10);
-    assert.match(c.detail, /Above\.com/); assert.match(c.detail, /doesn't mean your domain was changed/);
+    assert.ok(c.detail.includes("Above.com"), c.detail); assert.match(c.detail, /doesn't mean your domain was changed/);
     assert.match(c.fix, /2FA/); assert.match(c.fix, /transfer lock/i);
     assert.equal(c.incident.u, "https://domainnamewire.com/2026/12/22/above-com-hacked-credit-card-numbers-stolen/");
     assert.equal(j.meta.registrarBreach.id, "above-2026-12");
@@ -115,7 +115,7 @@ test("monitor: watched domain on a breached registrar alerts once per breach (no
     const r2 = await W.__t.cron(ENV(KV), NOW + 5 * 60 * 1000);
     const breachMsgs = t.sent.filter(s => /disclosed a breach/.test(s.body.text));
     assert.equal(breachMsgs.length, 1, "second run must not resend");
-    assert.match(breachMsgs[0].body.text, /Source:<\/b> https:\/\/domainnamewire\.com/); assert.match(breachMsgs[0].body.text, /2FA/);
+    assert.ok(breachMsgs[0].body.text.includes("Source:</b> https://domainnamewire.com"), breachMsgs[0].body.text); assert.match(breachMsgs[0].body.text, /2FA/);
     const put = KV.puts.find(p => p.k === "alerted:parked.example:registrarBreach:above-2026-12");
     assert.ok(put && put.opts && put.opts.expirationTtl > 86400 * 30, "dedup key must expire, after the flag window");
     void r2;
