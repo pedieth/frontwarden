@@ -34,7 +34,7 @@ async function call(W, path, env, net) {
 test("breach list: every entry is sourced, dated and says what leaked", async () => {
   const W = await loadWorker("frontwarden");
   const L = W.__t.REGISTRAR_BREACHES;
-  assert.deepEqual(L.map(b => b.name).sort(), ["Above.com", "Dominios.pt", "InterNetX", "easyDNS"]);
+  assert.deepEqual(L.map(b => b.name).sort(), ["Above.com", "Dominios.pt", "InterNetX", "Megazone (HOSTING.KR)", "easyDNS"]);
   for (const b of L) {
     assert.match(b.source, /^https:\/\//, b.id); assert.match(b.disclosed, /^2026-\d\d-\d\d$/, b.id);
     assert.ok(b.leaked.length > 20 && b.summary.length > 20, b.id);
@@ -48,6 +48,10 @@ test("breach match: by IANA id or registrar name; no false matches; window close
   assert.equal(rb("InterNetX GmbH", null, NOW).id, "internetx-2026-12");
   assert.equal(rb("easyDNS Technologies Inc.", "469", NOW).id, "easydns-2026-11");
   assert.equal(rb("Dominios.pt", null, NOW).id, "dominiospt-2026-12");
+  assert.equal(rb("Megazone Corp., dba HOSTING.KR", "1489", NOW).id, "megazone-hostingkr-2026-12", "RDAP fn + IANA id as Verisign returns them");
+  assert.equal(rb(null, "1489", NOW).id, "megazone-hostingkr-2026-12");
+  assert.equal(rb("Megazone Co., Ltd.(http://HOSTING.KR)", null, NOW).id, "megazone-hostingkr-2026-12", "WHOIS-style name");
+  assert.equal(rb("Gabia, Inc.", "244", NOW), null, "other Korean registrars are not flagged");
   assert.equal(rb("ABOVE.COM PTY LTD", null, NOW).id, "above-2026-12", "name match is whole words, case-insensitive");
   assert.equal(rb("NotAbove.com Inc.", null, NOW), null, "a longer word containing the name is not a match");
   for (const [n, i] of [["Cloudflare, Inc.", "1910"], ["Interdominios, Inc.", "818"], ["Above Average Names LLC", "9999"], ["Tucows Domains Inc.", "69"], [null, null], ["", ""]]) assert.equal(rb(n, i, NOW), null, n);
