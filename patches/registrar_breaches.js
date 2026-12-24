@@ -25,6 +25,11 @@ const REGISTRAR_BREACHES = [
     leaked: "payment card numbers (encrypted, but the attacker likely got the key), contact details, emails, IP addresses and account balances. Passwords were force-reset and API keys are being replaced.",
     source: "https://domainnamewire.com/2026/12/22/above-com-hacked-credit-card-numbers-stolen/",
     extra: "Treat the card on file as compromised and replace it. Replace any Above.com API key." },
+  { id: "megazone-hostingkr-2026-12", name: "Megazone (HOSTING.KR)", ianaIds: ["1489"], words: ["megazone", "hosting kr", "hostingkr"], breached: "2026-12-17", disclosed: "2026-12-21",
+    summary: "Megazone's HOSTING.KR disclosed on 21 Dec 2026 that customer data leaked after unauthorized access on 17 Dec (press reports followed on 22 Dec).",
+    leaked: "names, emails and domain names of some customers who had applied to change a domain's owner or admin contact (the attacker abused an account-change lookup API). Megazone says phone numbers, account numbers and passwords were not exposed; the number of customers affected was not disclosed.",
+    source: "https://help.hosting.kr/hc/ko/articles/65611878527129",
+    extra: "Expect fake HOSTING.KR emails about expiry, renewal payment or ownership checks that name your domain; sign in only at hosting.kr directly, and confirm the domain lock is on." },
 ];
 const REGISTRAR_BREACH_STEPS = [
   "Change the registrar account password and turn on 2FA (a hardware key if offered); sign out other sessions and remove unknown users and API keys.",
