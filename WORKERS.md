@@ -1,10 +1,11 @@
 # Frontwarden workers (deployed source)
 
-- `src/unhijack/worker.js` is the site + scanner worker (behind frontwarden.pages.dev). `src/unhijack-monitor/worker.js` is the cron + Telegram bot worker.
+- `src/frontwarden/worker.js` is the site + scanner worker (behind frontwarden.pages.dev). `src/frontwarden-monitor/worker.js` is the cron + Telegram bot worker. (Renamed from `unhijack` / `unhijack-monitor` on 2026-12-24; the old names now run `legacy/proxy.js`.)
+- `pages/_worker.js` is the Pages front door (security headers + SCANNER binding), deployed with `deploy_pages.sh`.
 - `baseline/` holds the code as pulled before the audit fixes (versions 05a670e2 / a387c15a). `releases/<worker>/<version_id>.js` holds every version deployed (`.rejected` = rolled back).
 - `patches/apply_fixes.py baseline src` regenerates `src/` from `baseline/` (fixes F1–F9, monitor dedup / 429 / safeEq, and the breached-registrar flag whose data lives in `patches/registrar_breaches.js`).
 - To add or retire a registrar breach: edit `patches/registrar_breaches.js` (source URL required), run `python3 patches/apply_fixes.py baseline src`, `npm test`, then `./deploy.sh all`. Flags expire 180 days after disclosure.
-- `test/` has 45 regression tests (node:test, zero deps) that run against `src/`. `npm test`.
+- `test/` has 51 regression tests (node:test, zero deps) that run against `src/`. `npm test`.
 - `deploy.sh` and `smoke.sh` are described in DEPLOY_RULES.md. `state/deploy_log.jsonl` records deploy and rollback ids.
 - `live/<timestamp>/` has a pull snapshot per deploy run (code, binding names/types, crons, deployment, smoke JSON). Plain-text binding values are never written to disk.
 
@@ -14,10 +15,11 @@ No account ids, namespace ids or secrets are committed. Set these in your shell 
 
 | Variable | Used by | Required | What it is |
 |---|---|---|---|
-| `CF_ACCOUNT_ID` | deploy.sh | yes | Cloudflare account id that owns the two Workers. |
+| `CF_ACCOUNT_ID` | deploy.sh, deploy_pages.sh, legacy/deploy_legacy.sh | yes | Cloudflare account id that owns the two Workers. |
 | `CF_API_TOKEN` | deploy.sh | yes, unless a proxy injects auth | Cloudflare API token with Workers Scripts edit + read. |
 | `KV_NAMESPACE_ID` | docs / manual KV work | no (deploy.sh keeps existing bindings) | Id of the KV namespace bound as `KV` in both Workers. `baseline/*/settings.redacted.json` shows it as `<KV_NAMESPACE_ID>`. |
 | `FW_SITE_URL` | smoke.sh | no (default `https://frontwarden.pages.dev`) | Public site to smoke-test. |
-| `FW_MONITOR_URL` | smoke.sh | no (default `https://unhijack-monitor.pedieth.workers.dev`) | Monitor Worker to smoke-test. |
+| `FW_MONITOR_URL` | smoke.sh | no (default `https://frontwarden-monitor.pedieth.workers.dev`) | Monitor Worker to smoke-test. |
+| `FW_SCANNER_URL` | smoke.sh | no (default `https://frontwarden.pedieth.workers.dev`) | Scanner Worker's workers.dev URL. |
 
 Worker secrets and plain-text bindings live only in Cloudflare and are never stored in this repo: `TG_TOKEN` (secret, Telegram bot token), `CERTSPOTTER_KEY` (secret), `WEBHOOK_SECRET` (gates `/tg2` via a derived token and the `/admin/*` routes via `?k=`), `ADMIN_CHAT_ID` (Telegram chat for fix requests and test alerts). Set them with `wrangler secret put <NAME>` or the dashboard; deploy.sh uploads with `keep_bindings` so it never changes them.
