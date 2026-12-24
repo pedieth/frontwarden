@@ -266,8 +266,119 @@ def monitor(s):
     return s
 
 
+
+# ---------------------------------------------------------------- registrar breach flag (2026-12-24)
+# Data + matcher live in patches/registrar_breaches.js and are injected into both workers.
+BREACH_JS = (pathlib.Path(__file__).resolve().parent / "registrar_breaches.js").read_text()
+INC_ANCHOR = "// ---------- incidents (verified, with sources) ----------"
+
+
+def breach_common(s, who):
+    return rep(s, INC_ANCHOR, BREACH_JS + INC_ANCHOR, 1, who + ":breach-data")
+
+
+REG_LOOKUP = r"""// Registrar for the status API: one fast RDAP lookup (no retries, 4 s), cached 6 h. Advisory only:
+// it never changes `status`. Unknown -> { checked: false }.
+async function registrarLookup(d, env) {
+  const root = regDomain(d), site = apex(d), tld = root.split(".").pop();
+  if (root !== site) return { checked: false, reason: "shared suffix: the suffix operator holds the registration" };
+  let ck = null, reg = null;
+  try { if (typeof caches !== "undefined" && caches.default) { ck = new Request(`https://cache.unhijack/reg1/${root}`); const hit = await caches.default.match(ck); if (hit) reg = await hit.json(); } } catch { ck = null; }
+  if (!reg) {
+    try {
+      let base = null; const c = env && env.KV ? await env.KV.get("iana-rdap", "json") : null;
+      if (c && c.m) base = c.m[tld] || null;
+      else { const r = await tfetch("https://data.iana.org/rdap/dns.json", {}, 4000); if (r.ok) { const j = await r.json(); for (const [t, u] of j.services || []) if (t.includes(tld)) base = u[0].replace(/\/?$/, "/"); } }
+      if (!base) return { checked: false, reason: `no RDAP service for .${tld}` };
+      const r = await tfetch(`${base}domain/${root}`, { headers: { accept: "application/rdap+json" }, redirect: "follow" }, 4000);
+      if (!r.ok) return { checked: false, reason: `RDAP HTTP ${r.status}` };
+      const j = await r.json(); reg = { registrar: null, ianaId: null };
+      for (const e of j.entities || []) if ((e.roles || []).includes("registrar")) {
+        const fn = (e.vcardArray?.[1] || []).find(x => x[0] === "fn"); reg.registrar = fn?.[3] || e.handle || null;
+        reg.ianaId = (e.publicIds || []).find(p => /iana/i.test(p.type))?.identifier || null;
+      }
+      if (ck) { try { await caches.default.put(ck, new Response(JSON.stringify(reg), { headers: { "cache-control": "max-age=21600" } })); } catch {} }
+    } catch { return { checked: false, reason: "RDAP unreachable" }; }
+  }
+  const b = registrarBreach(reg.registrar, reg.ianaId);
+  return { checked: true, registrar: reg.registrar, iana_id: reg.ianaId, flagged: !!b, breach: b ? { id: b.id, registrar: b.name, breached: b.breached, disclosed: b.disclosed, summary: b.summary, leaked: b.leaked, source: b.source, flagged_until: b.until, advice: b.advice } : null };
+}
+"""
+
+BREACH_CHECK = r"""function breachCheck(info) {
+  const b = registrarBreach(info.registrar, info.ianaId);
+  const who = info.registrar || (info.ianaId ? "IANA " + info.ianaId : "");
+  const ev = `registrar: ${info.registrar || "unknown"}${info.ianaId ? " (IANA " + info.ianaId + ")" : ""}\nsource: ${info.source || "registry lookup"}`;
+  const list = "breaches on file: " + REGISTRAR_BREACHES.map(x => `${x.name} (disclosed ${x.disclosed})`).join(", ");
+  if (!b) return who ? mk("registrar-breach", "Registrar breach history", 0, "pass", `${who} is not on our list of registrars with a recently disclosed breach.`, "", ev + "\n" + list)
+    : mk("registrar-breach", "Registrar breach history", 0, "info", "The registry doesn't name the registrar, so it can't be matched against recent registrar breaches.", "Check your registrar's security notices, and keep 2FA and transfer lock on.", ev + "\n" + list);
+  return mk("registrar-breach", "Your registrar had a recent breach", 10, "warn",
+    `${b.summary} Exposed: ${b.leaked} This doesn't mean your domain was changed, but the account that controls it sits at this registrar.`,
+    b.advice.map((x, i) => `${i + 1}. ${x}`).join(" "),
+    `${ev}\nbreach: ${b.id}, disclosed ${b.disclosed}, flagged until ${b.until}\n${b.source}\n${list}`,
+    { incident: { t: b.summary, u: b.source }, breach: { id: b.id, name: b.name, disclosed: b.disclosed, source: b.source, until: b.until } });
+}
+"""
+
+
+def breach_scanner(s):
+    s = breach_common(s, "scanner")
+    s = rep(s, '  "reglock-offer": "If your registrar can\'t apply Registry Lock, a single registrar account compromise is enough to move your NS.",\n',
+               '  "reglock-offer": "If your registrar can\'t apply Registry Lock, a single registrar account compromise is enough to move your NS.",\n'
+               '  "registrar-breach": "After a registrar breach, attackers reuse leaked contact details, password hashes or API keys to phish or log in to customer accounts, then change nameservers or start a transfer.",\n', 1, "breach-attack")
+    s = rep(s, ', sectxt: 8, ct: 5 };', ', sectxt: 8, ct: 5, "registrar-breach": 60 };', 1, "breach-risk")
+    s = rep(s, "async function partReg(d, env) {", BREACH_CHECK + "async function partReg(d, env) {", 1, "breach-check-fn")
+    s = rep(s, "  return { checks, meta: { root: info.root, registrar: info.registrar, registrarKey: ctx.registrarKey } };\n}",
+               "  checks.push(breachCheck(info));\n"
+               "  const rb = checks[checks.length - 1].breach || null;\n"
+               "  return { checks, meta: { root: info.root, registrar: info.registrar, registrarKey: ctx.registrarKey, registrarBreach: rb } };\n}", 1, "breach-partreg")
+    s = rep(s, "async function liveStatus(d, env) {", REG_LOOKUP + "async function liveStatus(d, env) {", 1, "breach-lookup-fn")
+    s = rep(s, '  const [res, home, mm] = await Promise.all([multiResolve(site, ["NS"]), fetchHome(d), checkMM(d)]);',
+               '  const [res, home, mm, rbreach] = await Promise.all([multiResolve(site, ["NS"]), fetchHome(d), checkMM(d), registrarLookup(d, env)]);', 1, "breach-lookup-call")
+    s = rep(s, "baselineAt: base ? base.at : null, baselineNew: fresh,", "registrar_breach: rbreach, baselineAt: base ? base.at : null, baselineNew: fresh,", 1, "breach-status-field")
+    # status JSON gained a field and the reg part gained a check: new edge-cache namespaces (DEPLOY_RULES 8)
+    s = rep(s, "cache.unhijack/tb2/${d}", "cache.unhijack/tb3/${d}", 1, "breach-tb3")
+    s = rep(s, "cache.unhijack/v3/${part}/${d}", "cache.unhijack/v4/${part}/${d}", 1, "breach-v4")
+    s = rep(s, '<img src="/badge/${tbEsc(s.domain)}.svg" alt="" height="22">${ch}',
+               '<img src="/badge/${tbEsc(s.domain)}.svg" alt="" height="22">${ch}'
+               '${s.registrar_breach && s.registrar_breach.flagged ? `<div class="m" style="margin-top:10px">Registrar notice: ${tbEsc(s.registrar_breach.breach.summary)} No sign this site was changed because of it. <a href="${tbEsc(s.registrar_breach.breach.source)}" target="_blank" rel="noopener">Source</a></div>` : ""}', 1, "breach-verify")
+    return s
+
+
+def breach_monitor(s):
+    s = breach_common(s, "monitor")
+    s = rep(s, "s.reg = { status: (reg.status || []).slice().sort(), registrar: reg.registrar || null, expiry: reg.expiry || null };",
+               "s.reg = { status: (reg.status || []).slice().sort(), registrar: reg.registrar || null, ianaId: reg.ianaId || null, expiry: reg.expiry || null };", 1, "breach-snap")
+    s = rep(s, "  const [why, todo] = WHY[a.type];\n  return `⚠ <b>${esc(a.head)} on ${esc(d)}</b>\\n<code>${esc(a.detail).slice(0, 900)}</code>\\n\\n<b>Why it matters:</b> ${esc(why)}\\n<b>Do now:</b> ${esc(todo)}`;",
+               "  const [why, todo] = a.why ? [a.why, a.todo] : WHY[a.type];\n  return `⚠ <b>${esc(a.head)} on ${esc(d)}</b>\\n<code>${esc(a.detail).slice(0, 900)}</code>\\n\\n<b>Why it matters:</b> ${esc(why)}\\n<b>Do now:</b> ${esc(todo)}${a.source ? `\\n<b>Source:</b> ${esc(a.source)}` : \"\"}`;", 1, "breach-alerttext")
+    s = rep(s, "const ttl = ALERT_DEDUP_TTL[a.type]; if (!ttl) { todo.push([a, null, 0]); continue; } const k = await alertKey(d, a);",
+               "const ttl = a.ttl || ALERT_DEDUP_TTL[a.type]; if (!ttl) { todo.push([a, null, 0]); continue; } const k = a.dedupKey || await alertKey(d, a);", 1, "breach-dedup")
+    s = rep(s, '  else L.push("Registry: not available for this domain");\n',
+               '  else L.push("Registry: not available for this domain");\n'
+               '  { const rb = s.ok.reg && s.reg ? registrarBreach(s.reg.registrar, s.reg.ianaId) : null;\n'
+               '    if (rb) L.push(`⚠ Registrar notice: ${esc(rb.name)} disclosed a breach on ${rb.disclosed}. Rotate the registrar password and 2FA, confirm transfer lock, check NS/DS. ${esc(rb.source)}`); }\n', 1, "breach-summary")
+    s = rep(s, "// ---------- cron ----------\n",
+               "// ---------- registrar breach: one alert per domain per breach ----------\n"
+               "function breachAlertFor(d, snap, now = Date.now()) {\n"
+               "  if (!snap || !snap.ok || !snap.ok.reg || !snap.reg) return null;\n"
+               "  const b = registrarBreach(snap.reg.registrar, snap.reg.ianaId, now); if (!b) return null;\n"
+               "  const ttl = Math.max(86400, Math.ceil((Date.parse(b.until + \"T00:00:00Z\") + 30 * 864e5 - now) / 1000));\n"
+               "  return { type: \"registrarBreach\", head: `Your registrar (${b.name}) disclosed a breach`, detail: `${snap.reg.registrar || b.name}${snap.reg.ianaId ? \" (IANA \" + snap.reg.ianaId + \")\" : \"\"} · disclosed ${b.disclosed}`,\n"
+               "    why: `${b.summary} Exposed: ${b.leaked} Nothing on ${d} looks changed because of it, but the account that controls this domain sits there.`,\n"
+               "    todo: \"\\n• \" + b.advice.join(\"\\n• \"), source: b.source, dedupKey: `alerted:${d}:registrarBreach:${b.id}`, ttl };\n"
+               "}\n"
+               "// ---------- cron ----------\n", 1, "breach-alert-fn")
+    s = rep(s, "  if (alerts.length) await alertChats(env, d, rec, alerts);\n",
+               "  { const ba = breachAlertFor(d, merged); if (ba) alerts.push(ba); } // deduped by its own key: sent once per domain per breach\n"
+               "  if (alerts.length) await alertChats(env, d, rec, alerts);\n", 1, "breach-cron")
+    s = rep(s, '  registrar: ["The domain\'s registrar changed: the domain was transferred.",',
+               '  registrarBreach: ["Your registrar disclosed a security breach.", "Rotate the registrar password and 2FA, confirm transfer lock, and check your NS and DS records."],\n'
+               '  registrar: ["The domain\'s registrar changed: the domain was transferred.",', 1, "breach-why")
+    return s
+
+
 out_dir.mkdir(parents=True, exist_ok=True)
-for name, fn in (("unhijack", scanner), ("unhijack-monitor", monitor)):
+for name, fn in (("unhijack", lambda x: breach_scanner(scanner(x))), ("unhijack-monitor", lambda x: breach_monitor(monitor(x)))):
     s = (src_dir / name / "worker.js").read_text()
     o = fn(s)
     (out_dir / name).mkdir(parents=True, exist_ok=True)

@@ -292,6 +292,54 @@ function registrarKey(name) {
 // Registrars that publicly offer Registry Lock (verified product pages; others: ask)
 const REGLOCK_OFFER = { markmonitor: "MarkMonitor offers Registry Lock to its clients.", csc: "CSC offers Registry Lock (MultiLock).", comlaude: "Com Laude offers Registry Lock.", safenames: "Safenames offers Registry Lock.", cloudflare: "Cloudflare Registrar offers Registry Lock on Enterprise (Custom Domain Protection)." };
 
+// ---------- registrars with a recent, publicly confirmed breach ----------
+// Shared by the scanner and the monitor (injected into both by patches/apply_fixes.py).
+// Only breaches confirmed by the registrar itself or credible press, each with its source.
+// A domain is flagged for FLAG_DAYS after disclosure: long enough to rotate credentials, not forever.
+// Match: IANA registrar id from RDAP first, then whole words of the registrar name (RDAP fn / WHOIS "Registrar:").
+const REGISTRAR_BREACH_FLAG_DAYS = 180;
+const REGISTRAR_BREACHES = [
+  { id: "easydns-2026-11", name: "easyDNS", ianaIds: ["469"], words: ["easydns"], breached: "2026-11-25", disclosed: "2026-11-27",
+    summary: "easyDNS disclosed a breach on 27 Nov 2026: attackers got into its systems on 25 Nov and copied customer data.",
+    leaked: "names, emails, addresses, phone numbers, limited billing data (card last 4 and expiry), unsalted easyMail password hashes, and AWS keys customers stored for easyRoute53. easyDNS says control panel passwords and API keys were not exposed.",
+    source: "https://easydns.com/blog/2026/11/27/easydns-data-breach/",
+    extra: "If you stored an AWS key for easyRoute53, rotate it. Change any easyMail password." },
+  { id: "internetx-2026-12", name: "InterNetX", ianaIds: ["151"], words: ["internetx"], breached: "2026-12-05", disclosed: "2026-12-07",
+    summary: "InterNetX (AutoDNS) disclosed unauthorized access to its systems on 7 Dec 2026; attackers changed DNS records of individual customers.",
+    leaked: "DNS records of individual customers were manipulated (a brief change was reversed). All transfer auth codes were reset as a precaution.",
+    source: "https://domainnamewire.com/2026/12/07/internetx-reports-security-breach-goes-into-lockdown-mode/",
+    extra: "Compare your zone in AutoDNS with your own records, and treat any auth code issued before the reset as void." },
+  { id: "dominiospt-2026-12", name: "Dominios.pt", ianaIds: [], words: ["dominios pt"], breached: "2026-12-14", disclosed: "2026-12-22",
+    summary: "Dominios.pt confirmed on 22 Dec 2026 that customer data was accessed and taken in an incident detected on 14 Dec.",
+    leaked: "Customer Area usernames and (protected) passwords, plus names, emails, addresses, phone numbers, company names and support tickets sent since 21 Oct. All passwords and 2FA were reset.",
+    source: "https://www.rtp.pt/noticias/economia/tecnologica-dominiospt-alvo-de-ciberataque-que-acede-a-dados-pessoais-de-clientes_n1787254",
+    extra: "Set a new unique password and re-enrol 2FA from the official site; Dominios.pt never asks for passwords or codes by email, phone or SMS." },
+  { id: "above-2026-12", name: "Above.com", ianaIds: ["940"], words: ["above com"], breached: "2026-12-15", disclosed: "2026-12-22",
+    summary: "Above.com disclosed on 22 Dec 2026 that an attacker got into customer databases (found 15 Dec).",
+    leaked: "payment card numbers (encrypted, but the attacker likely got the key), contact details, emails, IP addresses and account balances. Passwords were force-reset and API keys are being replaced.",
+    source: "https://domainnamewire.com/2026/12/22/above-com-hacked-credit-card-numbers-stolen/",
+    extra: "Treat the card on file as compromised and replace it. Replace any Above.com API key." },
+];
+const REGISTRAR_BREACH_STEPS = [
+  "Change the registrar account password and turn on 2FA (a hardware key if offered); sign out other sessions and remove unknown users and API keys.",
+  "Confirm the domain still has its registrar lock / transfer lock (clientTransferProhibited) and that no transfer is pending.",
+  "Check that your nameservers and DS (DNSSEC) records are the ones you set, and watch for changes.",
+  "Expect phishing that uses the leaked contact details: the registrar won't ask for passwords or codes.",
+  "If the account controls a high-value domain, consider moving it to a registrar that offers Registry Lock.",
+];
+// -> null, or { ...breach, registrar, ianaId, until, advice[] } while the flag window is open
+function registrarBreach(registrar, ianaId, now = Date.now()) {
+  const id = ianaId == null ? "" : String(ianaId).trim(), name = String(registrar || "");
+  if (!id && !name) return null;
+  // names are compared as whole lowercase words ("Above.com Pty Ltd." -> " above com pty ltd "), never as URLs
+  const norm = " " + name.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim() + " ";
+  const b = REGISTRAR_BREACHES.find(x => (id && x.ianaIds.includes(id)) || (name && x.words.some(w => norm.includes(" " + w + " "))));
+  if (!b) return null;
+  const until = Date.parse(b.disclosed + "T00:00:00Z") + REGISTRAR_BREACH_FLAG_DAYS * 864e5;
+  if (now > until) return null;
+  const { words, ianaIds, ...pub } = b;
+  return { ...pub, registrar: name || b.name, ianaId: id || null, until: new Date(until).toISOString().slice(0, 10), advice: [...REGISTRAR_BREACH_STEPS, b.extra] };
+}
 // ---------- incidents (verified, with sources) ----------
 const INCIDENTS = {
   curve22: { t: "Curve Finance, Aug 2022: DNS at its provider (iwantmyname) was tampered with and curve.fi served a clone that asked for token approvals; about $570k stolen. Its second domain on a different DNS provider stayed safe.", u: "https://www.theblock.co/news/defi/2022-08-09-curve-finance-resolves-hack-from-earlier-today-162604" },
@@ -865,7 +913,7 @@ async function snapshot(d, env, prev, opt = { cert: true }) {
     s.nsDisagree = Object.keys(counts).length > 1 ? Object.entries(counts).map(([k, rs]) => `${rs.map(r => RESOLVERS[r].label).join("/")}: ${k}`) : null;
   }
   if (ds) { s.ds = recs(ds, "DS").sort(); s.ok.ds = true; }
-  if (reg && !reg.error && !reg.sharedSuffix) { s.reg = { status: (reg.status || []).slice().sort(), registrar: reg.registrar || null, expiry: reg.expiry || null }; s.ok.reg = true; }
+  if (reg && !reg.error && !reg.sharedSuffix) { s.reg = { status: (reg.status || []).slice().sort(), registrar: reg.registrar || null, ianaId: reg.ianaId || null, expiry: reg.expiry || null }; s.ok.reg = true; }
   // A / AAAA + ASN
   const aAns = Object.entries(a4).filter(([, v]) => v.A && v.A.status === 0);
   if (aAns.length) {
@@ -908,6 +956,7 @@ const WHY = {
   nsDisagree: ["Resolvers disagree on your nameservers. That's normal for a few hours after you change them, and it's also what a hijack looks like while it spreads.", "Confirm at your registrar the NS are yours. If you made no change, treat it as an active hijack."],
   ds: ["DNSSEC records changed or were removed. Attackers who take a domain often strip DNSSEC so forged answers aren't rejected.", "If you didn't change DNSSEC, check the registrar account and DNS provider audit logs now."],
   regStatus: ["Lock status at the registry changed. Removing transfer/update locks is a common first step before a domain is moved.", "If you didn't request it, contact your registrar immediately and re-enable the locks."],
+  registrarBreach: ["Your registrar disclosed a security breach.", "Rotate the registrar password and 2FA, confirm transfer lock, and check your NS and DS records."],
   registrar: ["The domain's registrar changed: the domain was transferred.", "If this wasn't planned, contact both registrars now; this is a domain theft in progress."],
   asn: ["Your domain now resolves to a network it didn't use before.", "Confirm the new IPs belong to your hosting/CDN. If not, your DNS records were changed: lock the DNS account and restore records."],
   asnOutlier: ["One resolver hands out IPs on a network the others don't. That can be geo-routing, or DNS poisoning.", "Check those IPs belong to you; if not, report to the resolver and your DNS provider."],
@@ -948,8 +997,8 @@ function diff(p, n) {
   return out;
 }
 function alertText(d, a) {
-  const [why, todo] = WHY[a.type];
-  return `⚠ <b>${esc(a.head)} on ${esc(d)}</b>\n<code>${esc(a.detail).slice(0, 900)}</code>\n\n<b>Why it matters:</b> ${esc(why)}\n<b>Do now:</b> ${esc(todo)}`;
+  const [why, todo] = a.why ? [a.why, a.todo] : WHY[a.type];
+  return `⚠ <b>${esc(a.head)} on ${esc(d)}</b>\n<code>${esc(a.detail).slice(0, 900)}</code>\n\n<b>Why it matters:</b> ${esc(why)}\n<b>Do now:</b> ${esc(todo)}${a.source ? `\n<b>Source:</b> ${esc(a.source)}` : ""}`;
 }
 const HOOK_RE = /^https:\/\/((discord|discordapp)\.com\/api\/webhooks\/\d+\/[\w-]+|hooks\.slack\.com\/services\/[\w\/]+)$/;
 function plain(html) { return html.replace(/<[^>]+>/g, "").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, "&"); }
@@ -961,7 +1010,7 @@ async function postHook(url, text) {
 const ALERT_DEDUP_TTL = { nsDisagree: 86400, asnOutlier: 86400, lookalike: 86400, tpHost: 6 * 3600 };
 async function alertKey(d, a) { const h = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(a.type + "\n" + a.detail)); return "alerted:" + d + ":" + a.type + ":" + [...new Uint8Array(h)].slice(0, 8).map(b => b.toString(16).padStart(2, "0")).join(""); }
 async function alertChats(env, d, rec, alerts) {
-  const todo = []; for (const a of alerts) { const ttl = ALERT_DEDUP_TTL[a.type]; if (!ttl) { todo.push([a, null, 0]); continue; } const k = await alertKey(d, a); if (await env.KV.get(k)) { console.log("alert dedup skip", d, a.type); continue; } todo.push([a, k, ttl]); }
+  const todo = []; for (const a of alerts) { const ttl = a.ttl || ALERT_DEDUP_TTL[a.type]; if (!ttl) { todo.push([a, null, 0]); continue; } const k = a.dedupKey || await alertKey(d, a); if (await env.KV.get(k)) { console.log("alert dedup skip", d, a.type); continue; } todo.push([a, k, ttl]); }
   if (!todo.length) return;
   for (const [, k, ttl] of todo) if (k) await env.KV.put(k, "1", { expirationTtl: ttl });
   alerts = todo.map(([a]) => a);
@@ -978,6 +1027,8 @@ function summary(s, title) {
   if (s.ok.ds) L.push(`DNSSEC: ${s.ds.length ? "on (DS published)" : "off"}`);
   if (s.ok.reg) L.push(`Registry: ${esc(s.reg.status.join(", ") || "no status published")}${s.reg.registrar ? " · " + esc(s.reg.registrar) : ""}${s.reg.expiry ? " · expires " + s.reg.expiry.slice(0, 10) : ""}`);
   else L.push("Registry: not available for this domain");
+  { const rb = s.ok.reg && s.reg ? registrarBreach(s.reg.registrar, s.reg.ianaId) : null;
+    if (rb) L.push(`⚠ Registrar notice: ${esc(rb.name)} disclosed a breach on ${rb.disclosed}. Rotate the registrar password and 2FA, confirm transfer lock, check NS/DS. ${esc(rb.source)}`); }
   if (s.ok.a) L.push(`IPs: ${esc(s.ips.slice(0, 4).join(", "))}${s.asns?.length ? " (AS" + s.asns.join(", AS") + ")" : ""}`);
   if (s.ok.cert) L.push(`Latest cert: ${esc(s.cert.issuer)}, ${s.cert.nb.slice(0, 10)}`);
   if (s.ok.web) L.push(`Outside scripts: ${s.tpHosts.length ? esc(s.tpHosts.join(", ")) : "none"} · drainer signatures: ${s.drainer.length ? "⚠ " + s.drainer.length : "none"}`);
@@ -1006,6 +1057,15 @@ async function lookalikeBatch(env, d, rec, slot) {
   return { batch: b + 1 + "/" + nb, checked: res.map(([v, e]) => v + ":" + e).join(" "), fresh };
 }
 
+// ---------- registrar breach: one alert per domain per breach ----------
+function breachAlertFor(d, snap, now = Date.now()) {
+  if (!snap || !snap.ok || !snap.ok.reg || !snap.reg) return null;
+  const b = registrarBreach(snap.reg.registrar, snap.reg.ianaId, now); if (!b) return null;
+  const ttl = Math.max(86400, Math.ceil((Date.parse(b.until + "T00:00:00Z") + 30 * 864e5 - now) / 1000));
+  return { type: "registrarBreach", head: `Your registrar (${b.name}) disclosed a breach`, detail: `${snap.reg.registrar || b.name}${snap.reg.ianaId ? " (IANA " + snap.reg.ianaId + ")" : ""} · disclosed ${b.disclosed}`,
+    why: `${b.summary} Exposed: ${b.leaked} Nothing on ${d} looks changed because of it, but the account that controls this domain sits there.`,
+    todo: "\n• " + b.advice.join("\n• "), source: b.source, dedupKey: `alerted:${d}:registrarBreach:${b.id}`, ttl };
+}
 // ---------- cron ----------
 async function monthly(env, when) {
   const t = new Date(when); if (t.getUTCDate() !== 1 || t.getUTCHours() !== 6) return;
@@ -1028,6 +1088,7 @@ async function cron(env, when) {
   const merged = { ...n }; for (const k of ["ns", "ds", "reg", "a", "cert", "web"]) if (!n.ok[k] && rec.snap?.ok?.[k]) { merged.ok[k] = true; if (k === "a") { merged.ips = rec.snap.ips; merged.asns = rec.snap.asns; merged.asnOf = rec.snap.asnOf; } else if (k === "web") { merged.tp = rec.snap.tp; merged.tpHosts = rec.snap.tpHosts; merged.drainer = rec.snap.drainer; } else if (k === "cert") { merged.cert = rec.snap.cert; merged.issuers = rec.snap.issuers; } else merged[k] = rec.snap[k]; }
   if (merged.issuers && rec.snap?.issuers) merged.issuers = [...new Set([...rec.snap.issuers, ...merged.issuers])].sort();
   if (merged.tpHosts && rec.snap?.tpHosts) merged.tpHosts = [...new Set(merged.tpHosts)].sort();
+  { const ba = breachAlertFor(d, merged); if (ba) alerts.push(ba); } // deduped by its own key: sent once per domain per breach
   if (alerts.length) await alertChats(env, d, rec, alerts);
   const material = !rec.snap || alerts.length || JSON.stringify(strip(rec.snap)) !== JSON.stringify(strip(merged));
   const changedKeys = rec.snap ? Object.keys({ ...strip(rec.snap), ...strip(merged) }).filter(k => JSON.stringify(strip(rec.snap)[k]) !== JSON.stringify(strip(merged)[k])) : ["new"];

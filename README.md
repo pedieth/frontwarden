@@ -13,6 +13,7 @@ Live: https://frontwarden.pages.dev · Bot: https://t.me/frontwarden_bot
 - Free scan: nameservers, DNSSEC, registrar lock, TLS issuer, security headers, third-party scripts, drainer signatures
 - 24/7 monitoring every 5 minutes with Telegram, Discord and Slack alerts
 - Lookalike domain detection via Certificate Transparency
+- Breached-registrar flag: warns (scan, status API `registrar_breach`, one-time monitor alert) when a domain sits at a registrar with a recently disclosed breach. List and sources: [`patches/registrar_breaches.js`](patches/registrar_breaches.js)
 - Live trust badge for your site, verify page and JSON status API
 - Incident kit: registrar abuse contacts and ready-to-send takedown templates
 - Printable security report, sent monthly
