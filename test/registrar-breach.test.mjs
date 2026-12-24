@@ -48,6 +48,8 @@ test("breach match: by IANA id or registrar name; no false matches; window close
   assert.equal(rb("InterNetX GmbH", null, NOW).id, "internetx-2026-12");
   assert.equal(rb("easyDNS Technologies Inc.", "469", NOW).id, "easydns-2026-11");
   assert.equal(rb("Dominios.pt", null, NOW).id, "dominiospt-2026-12");
+  assert.equal(rb("ABOVE.COM PTY LTD", null, NOW).id, "above-2026-12", "name match is whole words, case-insensitive");
+  assert.equal(rb("NotAbove.com Inc.", null, NOW), null, "a longer word containing the name is not a match");
   for (const [n, i] of [["Cloudflare, Inc.", "1910"], ["Interdominios, Inc.", "818"], ["Above Average Names LLC", "9999"], ["Tucows Domains Inc.", "69"], [null, null], ["", ""]]) assert.equal(rb(n, i, NOW), null, n);
   const hit = rb("Above.com Pty Ltd.", "940", NOW);
   assert.ok(hit.advice.some(a => /2FA/.test(a)) && hit.advice.some(a => /transfer lock/i.test(a)) && hit.advice.some(a => /DS/.test(a)) && hit.advice.some(a => /Registry Lock/.test(a)));
@@ -62,7 +64,7 @@ test("scan (reg part): domain at a breached registrar gets a weighted warning wi
     const c = j.checks.find(x => x.id === "registrar-breach");
     assert.ok(c, JSON.stringify(j.checks.map(x => x.id)));
     assert.equal(c.state, "warn"); assert.equal(c.weight, 10);
-    assert.ok(c.detail.includes("Above.com"), c.detail); assert.match(c.detail, /doesn't mean your domain was changed/);
+    assert.match(c.detail, /\bAbove\b/); assert.match(c.detail, /doesn't mean your domain was changed/);
     assert.match(c.fix, /2FA/); assert.match(c.fix, /transfer lock/i);
     assert.equal(c.incident.u, "https://domainnamewire.com/2026/12/22/above-com-hacked-credit-card-numbers-stolen/");
     assert.equal(j.meta.registrarBreach.id, "above-2026-12");
