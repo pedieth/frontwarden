@@ -5,9 +5,10 @@
 - `baseline/` holds the code as pulled before the audit fixes (versions 05a670e2 / a387c15a). `releases/<worker>/<version_id>.js` holds every version deployed (`.rejected` = rolled back).
 - `patches/apply_fixes.py baseline src` regenerates `src/` from `baseline/` (fixes F1–F9, monitor dedup / 429 / safeEq, and the breached-registrar flag whose data lives in `patches/registrar_breaches.js`).
 - To add or retire a registrar breach: edit `patches/registrar_breaches.js` (source URL required), run `python3 patches/apply_fixes.py baseline src`, `npm test`, then `./deploy.sh all`. Flags expire 180 days after disclosure.
-- `test/` has 60 regression tests (node:test, zero deps) that run against `src/`. `npm test`.
+- `test/` has 66 regression tests (node:test, zero deps) that run against `src/`. `npm test`.
 - `deploy.sh` and `smoke.sh` are described in DEPLOY_RULES.md. `state/deploy_log.jsonl` records deploy and rollback ids.
 - `live/<timestamp>/` has a pull snapshot per deploy run (code, binding names/types, crons, deployment, smoke JSON). Plain-text binding values are never written to disk.
+- Third-party script hashes (2026-12-26): scripts under 4 KB that are exactly `window.X = {JSON}` (e.g. next-runtime-env `__ENV.js`) are hashed with their JSON keys sorted, so origin instances that serialize the same config in a different key order no longer flap. Each snapshot keeps the last 5 hashes per third-party URL (`tpSeen`), and "script content changed" fires only on a hash outside that set. Every such alert stores evidence in KV as `ev:<domain>:<ts>` (old/new hash, sizes, first 2 KB of the new body; 30-day TTL) and shows old → new hash in the message. No extra fetches per run. See `tp_flap` in `patches/apply_fixes.py` and `test/tp-flap.test.mjs`.
 
 ## Configuration (environment variables)
 

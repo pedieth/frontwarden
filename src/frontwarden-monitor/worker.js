@@ -484,6 +484,19 @@ function scriptSrcs(html, baseUrl) {
 }
 function inlineScripts(html) { return [...stripHtmlComments(html).matchAll(/<script\b(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/gi)].map(m => m[1]).join("\n;\n").slice(0, 400000); }
 async function sha256(buf) { const h = await crypto.subtle.digest("SHA-256", buf); return [...new Uint8Array(h)].map(b => b.toString(16).padStart(2, "0")).join(""); }
+// small config scripts shaped `window.X = {JSON}` (e.g. next-runtime-env __ENV.js) come from several origin instances
+// with the same keys in a different order: hash a canonical form (keys sorted) so key order alone is not a change.
+// Only pure JSON qualifies (JSON.parse of everything after `=`), so a file with any code is hashed byte for byte.
+const CANON_MAX = 4096;
+function canonJson(v) { return Array.isArray(v) ? "[" + v.map(canonJson).join(",") + "]" : v && typeof v === "object" ? "{" + Object.keys(v).sort().map(k => JSON.stringify(k) + ":" + canonJson(v[k])).join(",") + "}" : JSON.stringify(v); }
+function canonScript(text, size) {
+  if (!(size < CANON_MAX)) return null;
+  const m = String(text).replace(/^\uFEFF/, "").match(/^\s*window\.([A-Za-z_$][\w$]*)\s*=\s*(\{[\s\S]*\})\s*;?\s*$/); if (!m) return null;
+  let v; try { v = JSON.parse(m[2]); } catch { return null; }
+  if (!v || typeof v !== "object" || Array.isArray(v)) return null;
+  return "window." + m[1] + "=" + canonJson(v) + ";";
+}
+async function scriptHash(buf, text) { const raw = await sha256(buf); const c = canonScript(text, buf.byteLength); return c ? { hash: await sha256(new TextEncoder().encode(c)), raw, canon: true } : { hash: raw, raw, canon: false }; }
 function isFirstParty(host, siteApex) { return host === siteApex || host.endsWith("." + siteApex); }
 // fetch up to `max` scripts (first-party first), return bodies scanned + hashes
 async function fetchScripts(list, siteApex, max = 6, hashThirdParty = true) {
@@ -494,7 +507,8 @@ async function fetchScripts(list, siteApex, max = 6, hashThirdParty = true) {
     if (!r) return { ...s, error: true };
     const buf = await r.arrayBuffer(); const text = new TextDecoder().decode(buf.byteLength > 3000000 ? buf.slice(0, 3000000) : buf);
     const map = (text.slice(-400).match(/[#@]\s*sourceMappingURL=([^\s'"]+)/) || [])[1] || r.headers.get("sourcemap") || r.headers.get("x-sourcemap");
-    return { ...s, size: buf.byteLength, hash: (hashThirdParty || isFirstParty(s.host, siteApex)) ? await sha256(buf) : null, text, map: map && !map.startsWith("data:") ? new URL(map, s.url).href : null };
+    const hh = (hashThirdParty || isFirstParty(s.host, siteApex)) ? await scriptHash(buf, text) : null;
+    return { ...s, size: buf.byteLength, hash: hh ? hh.hash : null, rawHash: hh && hh.canon ? hh.raw : null, text, map: map && !map.startsWith("data:") ? new URL(map, s.url).href : null };
   }));
 }
 
@@ -948,10 +962,10 @@ async function snapshot(d, env, prev, opt = { cert: true }) {
     s.ok.web = true;
     const list = scriptSrcs(home.html, home.url).filter(x => x.host !== "challenges.cloudflare.com");
     const scripts = await fetchScripts(list, site, 6, true);
-    s.tp = {}; let findings = scanJS(inlineScripts(home.html), "inline script", site);
+    s.tp = {}; s.tpSize = {}; const tpEv = {}; Object.defineProperty(s, "_tpEv", { value: tpEv, enumerable: false }); let findings = scanJS(inlineScripts(home.html), "inline script", site);
     for (const x of scripts) {
       if (x.error) continue;
-      if (!isFirstParty(x.host, site)) s.tp[x.url] = x.hash;
+      if (!isFirstParty(x.host, site)) { s.tp[x.url] = x.hash; s.tpSize[x.url] = x.size; tpEv[x.url] = { raw: x.rawHash, head: x.text.slice(0, 2048) }; }
       findings = findings.concat(scanJS(x.text, x.url, site));
     }
     s.tpHosts = [...new Set(list.filter(x => !isFirstParty(x.host, site)).map(x => x.host))].sort();
@@ -1000,8 +1014,22 @@ function diff(p, n) {
   if (p.ok?.web && n.ok?.web) {
     const newH = (n.tpHosts || []).filter(h => !(p.tpHosts || []).includes(h));
     if (newH.length) A("tpHost", "New outside script host", newH.join(", "));
-    const changed = Object.entries(n.tp || {}).filter(([u, h]) => p.tp && p.tp[u] && p.tp[u] !== h && h && !volatileTp(u)).map(([u]) => u);
-    if (changed.length) A("tpHash", "Third-party script content changed (same URL)", changed.slice(0, 3).join("\n"));
+    // alert only on a hash not among the last TP_SEEN_MAX seen for that URL (CDN instances can serve a few variants)
+    const tev = n._tpEv || {};
+    const changed = Object.entries(n.tp || {}).filter(([u, h]) => {
+      if (!(p.tp && p.tp[u] && h && !volatileTp(u))) return false;
+      const seen = p.tpSeen && Array.isArray(p.tpSeen[u]) ? p.tpSeen[u] : [p.tp[u]];
+      if (seen.includes(h) || (tev[u] && tev[u].raw && seen.includes(tev[u].raw))) return false;
+      // a pre-tpSeen snapshot stored the raw hash of a script now hashed canonically: re-baseline once, no alert
+      if (!p.tpSeen && tev[u] && tev[u].raw) return false;
+      return true;
+    }).map(([u]) => u);
+    if (changed.length) {
+      const ev = changed.slice(0, 3).map(u => ({ url: u, old: p.tp[u], new: n.tp[u], oldSize: (p.tpSize && p.tpSize[u]) ?? null, newSize: (n.tpSize && n.tpSize[u]) ?? null, head: (tev[u] && tev[u].head) || "" }));
+      const evKey = `ev:${n.d}:${n.at}`;
+      out.push({ type: "tpHash", head: "Third-party script content changed (same URL)", detail: changed.slice(0, 3).join("\n"), ev, evKey,
+        hashes: ev.map(e => `${e.old.slice(0, 16)} → ${e.new.slice(0, 16)} (${e.oldSize ?? "?"} → ${e.newSize ?? "?"} B)`).join("\n") + `\nevidence: ${evKey}` });
+    }
     const oldK = new Set((p.drainer || []).map(x => x.k)); const nd = (n.drainer || []).filter(x => !oldK.has(x.k));
     if (nd.length) A("drainer", "Drainer code detected", nd.map(x => `${x.detail}\nin ${x.where}\n…${x.sample}…`).join("\n"));
   }
@@ -1009,7 +1037,7 @@ function diff(p, n) {
 }
 function alertText(d, a) {
   const [why, todo] = a.why ? [a.why, a.todo] : WHY[a.type];
-  return `⚠ <b>${esc(a.head)} on ${esc(d)}</b>\n<code>${esc(a.detail).slice(0, 900)}</code>\n\n<b>Why it matters:</b> ${esc(why)}\n<b>Do now:</b> ${esc(todo)}${a.source ? `\n<b>Source:</b> ${esc(a.source)}` : ""}`;
+  return `⚠ <b>${esc(a.head)} on ${esc(d)}</b>\n<code>${esc(a.detail).slice(0, 900)}</code>${a.hashes ? `\n<code>${esc(a.hashes).slice(0, 600)}</code>` : ""}\n\n<b>Why it matters:</b> ${esc(why)}\n<b>Do now:</b> ${esc(todo)}${a.source ? `\n<b>Source:</b> ${esc(a.source)}` : ""}`;
 }
 const HOOK_RE = /^https:\/\/((discord|discordapp)\.com\/api\/webhooks\/\d+\/[\w-]+|hooks\.slack\.com\/services\/[\w\/]+)$/;
 function plain(html) { return html.replace(/<[^>]+>/g, "").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, "&"); }
@@ -1133,7 +1161,10 @@ async function cronRun(env, when, used) {
   const merged = { ...n }; for (const k of ["ns", "ds", "reg", "a", "cert", "web"]) if (!n.ok[k] && rec.snap?.ok?.[k]) { merged.ok[k] = true; if (k === "a") { merged.ips = rec.snap.ips; merged.asns = rec.snap.asns; merged.asnOf = rec.snap.asnOf; } else if (k === "web") { merged.tp = rec.snap.tp; merged.tpHosts = rec.snap.tpHosts; merged.drainer = rec.snap.drainer; } else if (k === "cert") { merged.cert = rec.snap.cert; merged.issuers = rec.snap.issuers; } else merged[k] = rec.snap[k]; }
   if (merged.issuers && rec.snap?.issuers) merged.issuers = [...new Set([...rec.snap.issuers, ...merged.issuers])].sort();
   if (merged.tpHosts && rec.snap?.tpHosts) merged.tpHosts = [...new Set(merged.tpHosts)].sort();
+  if (!n.ok.web && rec.snap?.ok?.web) merged.tpSize = rec.snap.tpSize;
+  if (merged.ok.web) merged.tpSeen = tpSeenNext(rec.snap, merged);
   { const ba = breachAlertFor(d, merged); if (ba) alerts.push(ba); } // deduped by its own key: sent once per domain per breach
+  for (const a of alerts) if (a.type === "tpHash" && a.ev) await env.KV.put(a.evKey, JSON.stringify({ d, at: n.at, scripts: a.ev }), { expirationTtl: EV_TTL }).catch(e => console.log("evidence put failed", e && e.message));
   if (alerts.length) await alertChats(env, d, rec, alerts);
   const material = !rec.snap || alerts.length || JSON.stringify(strip(rec.snap)) !== JSON.stringify(strip(merged));
   const changedKeys = rec.snap ? Object.keys({ ...strip(rec.snap), ...strip(merged) }).filter(k => JSON.stringify(strip(rec.snap)[k]) !== JSON.stringify(strip(merged)[k])) : ["new"];
@@ -1149,7 +1180,18 @@ async function cronRun(env, when, used) {
   else lkr = "skipped: subrequest budget";
   return { d, alerts: alerts.map(a => a.type), wrote: !!(material || pn), changedKeys, lookalikes: d2, lk: lkr, probe, subreq: used() };
 }
-function strip(s) { if (!s) return s; const { at, asnOf, resolverAsns, medium, ips, ips6, ...rest } = s; return { ...rest, asns: s.asns }; }
+const TP_SEEN_MAX = 5, EV_TTL = 30 * 86400;
+// last TP_SEEN_MAX hashes per third-party URL (newest last); a legacy snapshot without tpSeen starts from its tp hash
+function tpSeenNext(prev, cur) {
+  const out = {}, ps = (prev && prev.tpSeen) || {};
+  for (const [u, h] of Object.entries(cur.tp || {})) {
+    if (!h || volatileTp(u)) continue;
+    const was = Array.isArray(ps[u]) ? ps[u] : (prev && prev.tp && prev.tp[u] ? [prev.tp[u]] : []);
+    out[u] = [...was.filter(x => x !== h), h].slice(-TP_SEEN_MAX);
+  }
+  return out;
+}
+function strip(s) { if (!s) return s; const { at, asnOf, resolverAsns, medium, ips, ips6, tpSize, ...rest } = s; return { ...rest, asns: s.asns }; }
 
 // ---------- bot ----------
 const HELP = `I watch your dapp's domain and alert this chat within minutes if its nameservers, DNSSEC, registrar lock status, TLS certificate issuer or outside scripts change, if drainer code appears, or if a new lookalike domain shows up.\n\n/watch yourdomain.com: start watching (up to ${MAX_PER_CHAT} per chat)\n/unwatch yourdomain.com: stop\n/list: what this chat watches\n/status yourdomain.com: current snapshot\n/hook <webhook url>: also post alerts to Discord or Slack\n/report yourdomain.com: PDF security report (sent monthly too)\n\nFull report with fix steps: frontwarden.pages.dev\nSupport: @pedi_eth`;
