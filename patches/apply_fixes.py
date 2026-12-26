@@ -449,8 +449,88 @@ def cadence(s):
     return s[:a] + CADENCE_JS + s[b:]
 
 
+# ---------------------------------------------------------------- third-party hash flapping (2026-12-26)
+# magiceden.us/__ENV.js (a 215-byte next-runtime-env config) is served by several origin instances that write the
+# same JSON with the keys in a different order, so its hash flipped between 3 values and fired "Third-party script
+# content changed" on magiceden.io with no code change. Three fixes, no extra per-run fetches:
+#  1. scripts under 4 KB shaped exactly `window.X = {JSON}` are hashed in a canonical form (JSON parsed, keys sorted);
+#     anything else (any code at all) is hashed byte for byte as before.
+#  2. the snapshot keeps the last 5 hashes per third-party URL (tpSeen[url]); tpHash fires only on a hash not in it.
+#  3. a tpHash alert stores evidence in KV as ev:<domain>:<ts> (old/new hash, sizes, first 2 KB of the new body,
+#     30-day TTL) and the alert text shows old -> new hash.
+TP_CANON_FN = r"""async function sha256(buf) { const h = await crypto.subtle.digest("SHA-256", buf); return [...new Uint8Array(h)].map(b => b.toString(16).padStart(2, "0")).join(""); }
+// small config scripts shaped `window.X = {JSON}` (e.g. next-runtime-env __ENV.js) come from several origin instances
+// with the same keys in a different order: hash a canonical form (keys sorted) so key order alone is not a change.
+// Only pure JSON qualifies (JSON.parse of everything after `=`), so a file with any code is hashed byte for byte.
+const CANON_MAX = 4096;
+function canonJson(v) { return Array.isArray(v) ? "[" + v.map(canonJson).join(",") + "]" : v && typeof v === "object" ? "{" + Object.keys(v).sort().map(k => JSON.stringify(k) + ":" + canonJson(v[k])).join(",") + "}" : JSON.stringify(v); }
+function canonScript(text, size) {
+  if (!(size < CANON_MAX)) return null;
+  const m = String(text).replace(/^\uFEFF/, "").match(/^\s*window\.([A-Za-z_$][\w$]*)\s*=\s*(\{[\s\S]*\})\s*;?\s*$/); if (!m) return null;
+  let v; try { v = JSON.parse(m[2]); } catch { return null; }
+  if (!v || typeof v !== "object" || Array.isArray(v)) return null;
+  return "window." + m[1] + "=" + canonJson(v) + ";";
+}
+async function scriptHash(buf, text) { const raw = await sha256(buf); const c = canonScript(text, buf.byteLength); return c ? { hash: await sha256(new TextEncoder().encode(c)), raw, canon: true } : { hash: raw, raw, canon: false }; }"""
+
+TP_SEEN_FN = r"""const TP_SEEN_MAX = 5, EV_TTL = 30 * 86400;
+// last TP_SEEN_MAX hashes per third-party URL (newest last); a legacy snapshot without tpSeen starts from its tp hash
+function tpSeenNext(prev, cur) {
+  const out = {}, ps = (prev && prev.tpSeen) || {};
+  for (const [u, h] of Object.entries(cur.tp || {})) {
+    if (!h || volatileTp(u)) continue;
+    const was = Array.isArray(ps[u]) ? ps[u] : (prev && prev.tp && prev.tp[u] ? [prev.tp[u]] : []);
+    out[u] = [...was.filter(x => x !== h), h].slice(-TP_SEEN_MAX);
+  }
+  return out;
+}
+function strip(s) {"""
+
+TP_DIFF_OLD = '''    const changed = Object.entries(n.tp || {}).filter(([u, h]) => p.tp && p.tp[u] && p.tp[u] !== h && h && !volatileTp(u)).map(([u]) => u);
+    if (changed.length) A("tpHash", "Third-party script content changed (same URL)", changed.slice(0, 3).join("\\n"));'''
+TP_DIFF_NEW = '''    // alert only on a hash not among the last TP_SEEN_MAX seen for that URL (CDN instances can serve a few variants)
+    const tev = n._tpEv || {};
+    const changed = Object.entries(n.tp || {}).filter(([u, h]) => {
+      if (!(p.tp && p.tp[u] && h && !volatileTp(u))) return false;
+      const seen = p.tpSeen && Array.isArray(p.tpSeen[u]) ? p.tpSeen[u] : [p.tp[u]];
+      if (seen.includes(h) || (tev[u] && tev[u].raw && seen.includes(tev[u].raw))) return false;
+      // a pre-tpSeen snapshot stored the raw hash of a script now hashed canonically: re-baseline once, no alert
+      if (!p.tpSeen && tev[u] && tev[u].raw) return false;
+      return true;
+    }).map(([u]) => u);
+    if (changed.length) {
+      const ev = changed.slice(0, 3).map(u => ({ url: u, old: p.tp[u], new: n.tp[u], oldSize: (p.tpSize && p.tpSize[u]) ?? null, newSize: (n.tpSize && n.tpSize[u]) ?? null, head: (tev[u] && tev[u].head) || "" }));
+      const evKey = `ev:${n.d}:${n.at}`;
+      out.push({ type: "tpHash", head: "Third-party script content changed (same URL)", detail: changed.slice(0, 3).join("\\n"), ev, evKey,
+        hashes: ev.map(e => `${e.old.slice(0, 16)} \u2192 ${e.new.slice(0, 16)} (${e.oldSize ?? "?"} \u2192 ${e.newSize ?? "?"} B)`).join("\\n") + `\\nevidence: ${evKey}` });
+    }'''
+
+
+def tp_flap(s):
+    s = rep(s, 'async function sha256(buf) { const h = await crypto.subtle.digest("SHA-256", buf); return [...new Uint8Array(h)].map(b => b.toString(16).padStart(2, "0")).join(""); }', TP_CANON_FN, 1, "tp-canon-fn")
+    s = rep(s, "return { ...s, size: buf.byteLength, hash: (hashThirdParty || isFirstParty(s.host, siteApex)) ? await sha256(buf) : null, text,",
+               "const hh = (hashThirdParty || isFirstParty(s.host, siteApex)) ? await scriptHash(buf, text) : null;\n"
+               "    return { ...s, size: buf.byteLength, hash: hh ? hh.hash : null, rawHash: hh && hh.canon ? hh.raw : null, text,", 1, "tp-hash-call")
+    s = rep(s, "s.tp = {}; let findings", "s.tp = {}; s.tpSize = {}; const tpEv = {}; Object.defineProperty(s, \"_tpEv\", { value: tpEv, enumerable: false }); let findings", 1, "tp-ev-init")
+    s = rep(s, "if (!isFirstParty(x.host, site)) s.tp[x.url] = x.hash;",
+               "if (!isFirstParty(x.host, site)) { s.tp[x.url] = x.hash; s.tpSize[x.url] = x.size; tpEv[x.url] = { raw: x.rawHash, head: x.text.slice(0, 2048) }; }", 1, "tp-ev-fill")
+    s = rep(s, TP_DIFF_OLD, TP_DIFF_NEW, 1, "tp-seen-diff")
+    s = rep(s, "  return `\u26a0 <b>${esc(a.head)} on ${esc(d)}</b>\\n<code>${esc(a.detail).slice(0, 900)}</code>\\n\\n<b>Why it matters:</b>",
+               "  return `\u26a0 <b>${esc(a.head)} on ${esc(d)}</b>\\n<code>${esc(a.detail).slice(0, 900)}</code>${a.hashes ? `\\n<code>${esc(a.hashes).slice(0, 600)}</code>` : \"\"}\\n\\n<b>Why it matters:</b>", 1, "tp-alerttext")
+    s = rep(s, "  if (merged.tpHosts && rec.snap?.tpHosts) merged.tpHosts = [...new Set(merged.tpHosts)].sort();\n",
+               "  if (merged.tpHosts && rec.snap?.tpHosts) merged.tpHosts = [...new Set(merged.tpHosts)].sort();\n"
+               "  if (!n.ok.web && rec.snap?.ok?.web) merged.tpSize = rec.snap.tpSize;\n"
+               "  if (merged.ok.web) merged.tpSeen = tpSeenNext(rec.snap, merged);\n", 1, "tp-seen-merge")
+    s = rep(s, "  { const ba = breachAlertFor(d, merged); if (ba) alerts.push(ba); } // deduped by its own key: sent once per domain per breach\n",
+               "  { const ba = breachAlertFor(d, merged); if (ba) alerts.push(ba); } // deduped by its own key: sent once per domain per breach\n"
+               "  for (const a of alerts) if (a.type === \"tpHash\" && a.ev) await env.KV.put(a.evKey, JSON.stringify({ d, at: n.at, scripts: a.ev }), { expirationTtl: EV_TTL }).catch(e => console.log(\"evidence put failed\", e && e.message));\n", 1, "tp-evidence")
+    s = rep(s, "function strip(s) {", TP_SEEN_FN, 1, "tp-seen-fn")
+    s = rep(s, "const { at, asnOf, resolverAsns, medium, ips, ips6, ...rest } = s;", "const { at, asnOf, resolverAsns, medium, ips, ips6, tpSize, ...rest } = s;", 1, "tp-strip")
+    return s
+
+
 out_dir.mkdir(parents=True, exist_ok=True)
-for name, fn in (("frontwarden", lambda x: rename_scanner(breach_scanner(scanner(x)))), ("frontwarden-monitor", lambda x: cadence(owner_limit(rename_monitor(breach_monitor(monitor(x))))))):
+for name, fn in (("frontwarden", lambda x: rename_scanner(breach_scanner(scanner(x)))), ("frontwarden-monitor", lambda x: tp_flap(cadence(owner_limit(rename_monitor(breach_monitor(monitor(x)))))))):
     s = (src_dir / name / "worker.js").read_text()
     o = fn(s)
     (out_dir / name).mkdir(parents=True, exist_ok=True)
