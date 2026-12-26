@@ -878,6 +878,12 @@ async function partExt(d, env) {
 // ===== unhijack-monitor: cron watcher + Telegram bot =====
 // env: KV (kv namespace), TG_TOKEN (secret), WEBHOOK_SECRET (plain), ADMIN_CHAT_ID (plain)
 const MAX_PER_CHAT = 3, MAX_DOMAINS = 300, LK_BATCH = 10, SLOT_MS = 5 * 60 * 1000;
+const OWNER_MAX_PER_CHAT = 50;
+function ownerChats(env) { return new Set([env.ADMIN_CHAT_ID, ...String(env.OWNER_CHAT_IDS || "").split(",")].map(x => String(x ?? "").trim()).filter(Boolean)); }
+function chatLimit(env, chat) { return ownerChats(env).has(String(chat)) ? OWNER_MAX_PER_CHAT : MAX_PER_CHAT; }
+// third-party loaders whose body is generated per request (container config, timestamps): hash changes are noise
+const VOLATILE_TP = [/^https:\/\/(www\.)?googletagmanager\.com\/(gtag\/js|gtm\.js)/i, /^https:\/\/(www\.|ssl\.)?google-analytics\.com\//i, /^https:\/\/connect\.facebook\.net\/[^/]+\/fbevents\.js/i, /^https:\/\/static\.hotjar\.com\/c\/hotjar-/i, /^https:\/\/(www\.)?clarity\.ms\/tag\//i, /^https:\/\/snap\.licdn\.com\/li\.lms-analytics\//i];
+function volatileTp(u) { return VOLATILE_TP.some(re => re.test(u)); }
 const BOT = "@frontwarden_bot";
 
 async function tg(env, method, body) {
@@ -994,7 +1000,7 @@ function diff(p, n) {
   if (p.ok?.web && n.ok?.web) {
     const newH = (n.tpHosts || []).filter(h => !(p.tpHosts || []).includes(h));
     if (newH.length) A("tpHost", "New outside script host", newH.join(", "));
-    const changed = Object.entries(n.tp || {}).filter(([u, h]) => p.tp && p.tp[u] && p.tp[u] !== h && h).map(([u]) => u);
+    const changed = Object.entries(n.tp || {}).filter(([u, h]) => p.tp && p.tp[u] && p.tp[u] !== h && h && !volatileTp(u)).map(([u]) => u);
     if (changed.length) A("tpHash", "Third-party script content changed (same URL)", changed.slice(0, 3).join("\n"));
     const oldK = new Set((p.drainer || []).map(x => x.k)); const nd = (n.drainer || []).filter(x => !oldK.has(x.k));
     if (nd.length) A("drainer", "Drainer code detected", nd.map(x => `${x.detail}\nin ${x.where}\n…${x.sample}…`).join("\n"));
@@ -1146,7 +1152,7 @@ async function handleCommand(env, chat, text, from) {
     }
     // watch
     if (c.domains.includes(d)) return `Already watching ${esc(d)}. /status ${esc(d)} shows the latest snapshot.`;
-    if (c.domains.length >= MAX_PER_CHAT) return `This chat already watches ${MAX_PER_CHAT} domains (${c.domains.map(esc).join(", ")}). /unwatch one first.`;
+    { const lim = chatLimit(env, chat); if (c.domains.length >= lim) return `This chat already watches ${lim} domains (${c.domains.map(esc).join(", ")}). /unwatch one first.`; }
     const doms = await domList(env);
     if (!doms.includes(d) && doms.length >= MAX_DOMAINS) return "We're at capacity for early access. Message @pedi_eth to get on the list.";
     const exists = await domainExists(regDomain(d) === d || apex(d) === d ? d : apex(d));
