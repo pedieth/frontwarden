@@ -432,8 +432,25 @@ def owner_limit(s):
     return s
 
 
+# ---------------------------------------------------------------- cadence (2026-12-26): every domain checked <= ~15 min
+# With 40 watched domains, one snapshot per 5-minute run meant ~200 min between checks. The free plan allows 50
+# subrequests per invocation and a full snapshot costs ~20, so the full snapshot stays one per run; patches/cadence.js
+# adds a one-query DoH NS probe for ceil(n/3) domains per run (max 17) and escalates a probe mismatch to that run's
+# full snapshot. Probes never alert; alerts still come only from diff() on a full snapshot.
+CADENCE_JS = (pathlib.Path(__file__).resolve().parent / "cadence.js").read_text()
+OLD_CRON_SHA = "ab79bd2f246b14edea7f20279210ad469ead7aa50acbbbe9b84808f44a21569b"
+
+def cadence(s):
+    import hashlib
+    a = s.index("async function cron(env, when) {"); b = s.index("function strip(s)")
+    old = s[a:b]
+    if hashlib.sha256(old.encode()).hexdigest() != OLD_CRON_SHA or s.count("async function cron(env, when) {") != 1:
+        sys.exit("ANCHOR MISMATCH [cadence]: cron() changed; re-review patches/cadence.js")
+    return s[:a] + CADENCE_JS + s[b:]
+
+
 out_dir.mkdir(parents=True, exist_ok=True)
-for name, fn in (("frontwarden", lambda x: rename_scanner(breach_scanner(scanner(x)))), ("frontwarden-monitor", lambda x: owner_limit(rename_monitor(breach_monitor(monitor(x)))))):
+for name, fn in (("frontwarden", lambda x: rename_scanner(breach_scanner(scanner(x)))), ("frontwarden-monitor", lambda x: cadence(owner_limit(rename_monitor(breach_monitor(monitor(x))))))):
     s = (src_dir / name / "worker.js").read_text()
     o = fn(s)
     (out_dir / name).mkdir(parents=True, exist_ok=True)
