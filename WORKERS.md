@@ -5,7 +5,7 @@
 - `baseline/` holds the code as pulled before the audit fixes (versions 05a670e2 / a387c15a). `releases/<worker>/<version_id>.js` holds every version deployed (`.rejected` = rolled back).
 - `patches/apply_fixes.py baseline src` regenerates `src/` from `baseline/` (fixes F1–F9, monitor dedup / 429 / safeEq, and the breached-registrar flag whose data lives in `patches/registrar_breaches.js`).
 - To add or retire a registrar breach: edit `patches/registrar_breaches.js` (source URL required), run `python3 patches/apply_fixes.py baseline src`, `npm test`, then `./deploy.sh all`. Flags expire 180 days after disclosure.
-- `test/` has 51 regression tests (node:test, zero deps) that run against `src/`. `npm test`.
+- `test/` has 56 regression tests (node:test, zero deps) that run against `src/`. `npm test`.
 - `deploy.sh` and `smoke.sh` are described in DEPLOY_RULES.md. `state/deploy_log.jsonl` records deploy and rollback ids.
 - `live/<timestamp>/` has a pull snapshot per deploy run (code, binding names/types, crons, deployment, smoke JSON). Plain-text binding values are never written to disk.
 
@@ -22,4 +22,4 @@ No account ids, namespace ids or secrets are committed. Set these in your shell 
 | `FW_MONITOR_URL` | smoke.sh | no (default `https://frontwarden-monitor.pedieth.workers.dev`) | Monitor Worker to smoke-test. |
 | `FW_SCANNER_URL` | smoke.sh | no (default `https://frontwarden.pedieth.workers.dev`) | Scanner Worker's workers.dev URL. |
 
-Worker secrets and plain-text bindings live only in Cloudflare and are never stored in this repo: `TG_TOKEN` (secret, Telegram bot token), `CERTSPOTTER_KEY` (secret), `WEBHOOK_SECRET` (gates `/tg2` via a derived token and the `/admin/*` routes via `?k=`), `ADMIN_CHAT_ID` (Telegram chat for fix requests and test alerts). Set them with `wrangler secret put <NAME>` or the dashboard; deploy.sh uploads with `keep_bindings` so it never changes them.
+Worker secrets and plain-text bindings live only in Cloudflare and are never stored in this repo: `TG_TOKEN` (secret, Telegram bot token), `CERTSPOTTER_KEY` (secret), `WEBHOOK_SECRET` (gates `/tg2` via a derived token and the `/admin/*` routes via `?k=`), `ADMIN_CHAT_ID` (Telegram chat for fix requests and test alerts; also an owner chat), and optionally `OWNER_CHAT_IDS` (plain text, comma-separated Telegram chat ids). Owner chats may watch up to 50 domains; every other chat keeps 3. The cron still checks one domain per 5-minute run, so a longer list only lengthens the rotation (about 5 min × number of watched domains) and never raises per-run subrequests or CPU. Set them with `wrangler secret put <NAME>` or the dashboard; deploy.sh uploads with `keep_bindings` so it never changes them.
