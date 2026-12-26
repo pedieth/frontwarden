@@ -405,8 +405,35 @@ def rename_monitor(s):
     return rep(s, '    if (url.pathname === "/admin/run" && env.WEBHOOK_SECRET', WEBHOOK_ROUTE + '    if (url.pathname === "/admin/run" && env.WEBHOOK_SECRET', 1, "admin-webhook")
 
 
+# ---------------------------------------------------------------- owner chats + volatile tag scripts (2026-12-26)
+# Owner chats (ADMIN_CHAT_ID plus the optional comma-separated OWNER_CHAT_IDS env var) may watch up to
+# OWNER_MAX_PER_CHAT domains; every other chat keeps MAX_PER_CHAT. The cron is unchanged: one domain per 5-minute
+# run (+ one lookalike batch), so a longer watch list only lengthens the rotation and never raises per-run
+# subrequests or CPU.
+# Tag-manager / analytics loaders (gtag.js, gtm.js, fbevents.js, ...) are generated per request, so their hash
+# changes between fetches. A hash change on those is not alerted (it fired "script content changed" on every pass
+# for galxe.com). Their content is still scanned for drainer code, and a new outside host still alerts.
+OWNER_FN = r"""const MAX_PER_CHAT = 3, MAX_DOMAINS = 300, LK_BATCH = 10, SLOT_MS = 5 * 60 * 1000;
+const OWNER_MAX_PER_CHAT = 50;
+function ownerChats(env) { return new Set([env.ADMIN_CHAT_ID, ...String(env.OWNER_CHAT_IDS || "").split(",")].map(x => String(x ?? "").trim()).filter(Boolean)); }
+function chatLimit(env, chat) { return ownerChats(env).has(String(chat)) ? OWNER_MAX_PER_CHAT : MAX_PER_CHAT; }
+// third-party loaders whose body is generated per request (container config, timestamps): hash changes are noise
+const VOLATILE_TP = [/^https:\/\/(www\.)?googletagmanager\.com\/(gtag\/js|gtm\.js)/i, /^https:\/\/(www\.|ssl\.)?google-analytics\.com\//i, /^https:\/\/connect\.facebook\.net\/[^/]+\/fbevents\.js/i, /^https:\/\/static\.hotjar\.com\/c\/hotjar-/i, /^https:\/\/(www\.)?clarity\.ms\/tag\//i, /^https:\/\/snap\.licdn\.com\/li\.lms-analytics\//i];
+function volatileTp(u) { return VOLATILE_TP.some(re => re.test(u)); }"""
+
+def owner_limit(s):
+    s = rep(s, "const MAX_PER_CHAT = 3, MAX_DOMAINS = 300, LK_BATCH = 10, SLOT_MS = 5 * 60 * 1000;", OWNER_FN, 1, "owner-limit-const")
+    s = rep(s, "    if (c.domains.length >= MAX_PER_CHAT) return `This chat already watches ${MAX_PER_CHAT} domains (${c.domains.map(esc).join(\", \")}). /unwatch one first.`;",
+               "    { const lim = chatLimit(env, chat); if (c.domains.length >= lim) return `This chat already watches ${lim} domains (${c.domains.map(esc).join(\", \")}). /unwatch one first.`; }",
+               1, "owner-limit-check")
+    s = rep(s, "const changed = Object.entries(n.tp || {}).filter(([u, h]) => p.tp && p.tp[u] && p.tp[u] !== h && h).map(([u]) => u);",
+               "const changed = Object.entries(n.tp || {}).filter(([u, h]) => p.tp && p.tp[u] && p.tp[u] !== h && h && !volatileTp(u)).map(([u]) => u);",
+               1, "volatile-tp")
+    return s
+
+
 out_dir.mkdir(parents=True, exist_ok=True)
-for name, fn in (("frontwarden", lambda x: rename_scanner(breach_scanner(scanner(x)))), ("frontwarden-monitor", lambda x: rename_monitor(breach_monitor(monitor(x))))):
+for name, fn in (("frontwarden", lambda x: rename_scanner(breach_scanner(scanner(x)))), ("frontwarden-monitor", lambda x: owner_limit(rename_monitor(breach_monitor(monitor(x)))))):
     s = (src_dir / name / "worker.js").read_text()
     o = fn(s)
     (out_dir / name).mkdir(parents=True, exist_ok=True)
