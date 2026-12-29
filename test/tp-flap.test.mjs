@@ -46,10 +46,11 @@ test("tpHash: __ENV.js served in 3 key orders never alerts (stored hash = live r
   assert.equal([...KV.m.keys()].filter(k => k.startsWith("ev:")).length, 0, "no evidence for a non-change");
 });
 
-test("tpHash: a real value change in __ENV.js still alerts, with old -> new hash and KV evidence (30-day TTL)", async () => {
+test("tpHash: a security-relevant value change in __ENV.js (a value that now points at an outside URL) still alerts, with old -> new hash and KV evidence (30-day TTL)", async () => {
   const W = await loadWorker("frontwarden-monitor"); const KV = seed(sha(V[0])); const t = tgLog();
   await run(W, KV, t, V[1], 0); // first run after deploy: re-baselines the canonical hash silently
-  const evil = V[2].replace('"NEXT_PUBLIC_TENSOR_TAKER_FEE_BP":"150"', '"NEXT_PUBLIC_TENSOR_TAKER_FEE_BP":"9999"');
+  // since 2026-12-29 plain value changes (commit SHA, fee, flags) are ordinary (see tp-quiet.test.mjs); a URL origin is not
+  const evil = V[2].replace('"NEXT_PUBLIC_TENSOR_TAKER_FEE_BP":"150"', '"NEXT_PUBLIC_TENSOR_TAKER_FEE_BP":"https://x.example/"');
   const r = await run(W, KV, t, evil, 1);
   assert.deepEqual(r.alerts, ["tpHash"]);
   assert.equal(t.sent.length, 1);
@@ -85,16 +86,16 @@ test("tpHash: tpSeen keeps only the last 5 hashes; a hash that fell out alerts a
   assert.deepEqual((await run(W, KV, t, v(3), 7)).alerts, [], "v3 is still in the last 5");
 });
 
-test("canonical hashing only for small pure-JSON window.X configs: code after the object or >= 4 KB is hashed raw", async () => {
+test("canonical hashing only for pure-JSON data configs under 64 KB: code after the object or >= 64 KB is hashed raw", async () => {
   const W = await loadWorker("frontwarden-monitor"); const t = tgLog();
   // key-order change + trailing code: not pure JSON, must alert
   const KV = seed(sha(V[0]));
   await run(W, KV, t, V[0], 0);
   const withCode = V[1] + "fetch('https://x.example/');";
   assert.deepEqual((await run(W, KV, t, withCode, 1)).alerts, ["tpHash"]);
-  // a big config (>= 4 KB) with only the key order changed: hashed raw, so it alerts
+  // a big config (>= 64 KB since 2026-12-29, was 4 KB) with only the key order changed: hashed raw, so it alerts
   const big = (o) => "window.__ENV = " + JSON.stringify(o) + ";";
-  const o1 = { a: "x".repeat(4200), b: "1" }, o2 = { b: "1", a: "x".repeat(4200) };
+  const o1 = { a: "x".repeat(66000), b: "1" }, o2 = { b: "1", a: "x".repeat(66000) };
   const KV2 = seed(sha(big(o1)));
   assert.deepEqual((await run(W, KV2, t, big(o2), 2)).alerts, ["tpHash"]);
 });

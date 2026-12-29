@@ -484,17 +484,60 @@ function scriptSrcs(html, baseUrl) {
 }
 function inlineScripts(html) { return [...stripHtmlComments(html).matchAll(/<script\b(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/gi)].map(m => m[1]).join("\n;\n").slice(0, 400000); }
 async function sha256(buf) { const h = await crypto.subtle.digest("SHA-256", buf); return [...new Uint8Array(h)].map(b => b.toString(16).padStart(2, "0")).join(""); }
-// small config scripts shaped `window.X = {JSON}` (e.g. next-runtime-env __ENV.js) come from several origin instances
-// with the same keys in a different order: hash a canonical form (keys sorted) so key order alone is not a change.
-// Only pure JSON qualifies (JSON.parse of everything after `=`), so a file with any code is hashed byte for byte.
-const CANON_MAX = 4096;
-function canonJson(v) { return Array.isArray(v) ? "[" + v.map(canonJson).join(",") + "]" : v && typeof v === "object" ? "{" + Object.keys(v).sort().map(k => JSON.stringify(k) + ":" + canonJson(v[k])).join(",") + "}" : JSON.stringify(v); }
+// Pure-data config scripts (2026-12-29). A third-party script that is nothing but one or more assignments of JSON
+// literals to window/self/globalThis properties (next-runtime-env `__ENV.js`, small build/runtime configs) cannot run
+// code by itself. Its values change on every deploy (commit SHA, flags, fees), which fired "Third-party script content
+// changed" on magiceden.io for a 215-byte __ENV.js on 2026-12-29. Such a file is hashed by its SHAPE: target names,
+// keys (sorted), array lengths and value types. Values that can redirect or rob users stay in the hash exactly: the
+// origin of every URL inside a string, EVM (0x...) and Solana (base58) addresses, and any string that looks like
+// markup or code. Anything that is not pure JSON data (a function, a call, a second statement of any other kind, a
+// comment) is hashed byte for byte as before, so a config that turns into code always alerts.
+// TP_CANON_V tags snapshots whose stored hashes use this form; the first run on an older snapshot re-baselines a
+// pure-data script once without alerting (code is never re-baselined).
+const CANON_MAX = 65536, TP_CANON_V = 2, DATA_MAX_STMTS = 50;
+const DATA_TARGET_DENY = /^(on|location$|document$|top$|parent$|opener$|frames$|self$|window$|globalThis$|name$|origin$|__proto__$|constructor$|prototype$)/;
+const EVM_ADDR = /^0x[0-9a-fA-F]{40}$/, B58_ADDR = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/, HEXISH = /^[0-9a-fA-F]+$/;
+const CODEISH = /[<>`]|\bjavascript:|\bdata:|\bvbscript:|\beval\b|\bfunction\b|=>|\bimport\b|\brequire\s*\(|\bfetch\s*\(/i;
+// index just past the JSON object/array that starts at t[i], or -1 (strings and escapes are skipped)
+function jsonEnd(t, i) {
+  if (t[i] !== "{" && t[i] !== "[") return -1;
+  let depth = 0, str = false;
+  for (let j = i; j < t.length; j++) {
+    const c = t[j];
+    if (str) { if (c === "\\") j++; else if (c === '"') str = false; continue; }
+    if (c === '"') str = true;
+    else if (c === "{" || c === "[") depth++;
+    else if ((c === "}" || c === "]") && --depth === 0) return j + 1;
+  }
+  return -1;
+}
+function strShape(v) {
+  const s = v.trim();
+  if (CODEISH.test(s)) return JSON.stringify(v);
+  const origins = [...s.matchAll(/(?:^|[^A-Za-z0-9+.-])((?:https?|wss?):)?\/\/([^\s"'\/?#\\]+)/gi)].map(m => (m[1] || "").toLowerCase() + "//" + m[2].toLowerCase());
+  if (origins.length) return "url:" + JSON.stringify(origins);
+  if (EVM_ADDR.test(s) || (B58_ADDR.test(s) && !HEXISH.test(s))) return "addr:" + JSON.stringify(s);
+  return "str";
+}
+function dataShape(v) {
+  if (Array.isArray(v)) return "[" + v.map(dataShape).join(",") + "]";
+  if (v && typeof v === "object") return "{" + Object.keys(v).sort().map(k => JSON.stringify(k) + ":" + dataShape(v[k])).join(",") + "}";
+  if (typeof v === "string") return strShape(v);
+  return v === null ? "null" : typeof v;
+}
 function canonScript(text, size) {
   if (!(size < CANON_MAX)) return null;
-  const m = String(text).replace(/^\uFEFF/, "").match(/^\s*window\.([A-Za-z_$][\w$]*)\s*=\s*(\{[\s\S]*\})\s*;?\s*$/); if (!m) return null;
-  let v; try { v = JSON.parse(m[2]); } catch { return null; }
-  if (!v || typeof v !== "object" || Array.isArray(v)) return null;
-  return "window." + m[1] + "=" + canonJson(v) + ";";
+  const t = String(text).replace(/^\uFEFF/, ""), out = []; let i = 0;
+  const ws = () => { while (i < t.length && /\s/.test(t[i])) i++; };
+  for (;;) {
+    ws(); if (i >= t.length) break;
+    const m = /^(window|self|globalThis)\.([A-Za-z_$][\w$]*)\s*=\s*/.exec(t.slice(i, i + 300));
+    if (!m || DATA_TARGET_DENY.test(m[2]) || out.length >= DATA_MAX_STMTS) return null;
+    i += m[0].length; const e = jsonEnd(t, i); if (e < 0) return null;
+    let v; try { v = JSON.parse(t.slice(i, e)); } catch { return null; }
+    out.push(m[1] + "." + m[2] + "=" + dataShape(v)); i = e; ws(); if (t[i] === ";") i++;
+  }
+  return out.length ? "fw-data-v" + TP_CANON_V + "\n" + out.join(";\n") : null;
 }
 async function scriptHash(buf, text) { const raw = await sha256(buf); const c = canonScript(text, buf.byteLength); return c ? { hash: await sha256(new TextEncoder().encode(c)), raw, canon: true } : { hash: raw, raw, canon: false }; }
 function isFirstParty(host, siteApex) { return host === siteApex || host.endsWith("." + siteApex); }
@@ -968,7 +1011,7 @@ async function snapshot(d, env, prev, opt = { cert: true }) {
       if (!isFirstParty(x.host, site)) { s.tp[x.url] = x.hash; s.tpSize[x.url] = x.size; tpEv[x.url] = { raw: x.rawHash, head: x.text.slice(0, 2048) }; }
       findings = findings.concat(scanJS(x.text, x.url, site));
     }
-    s.tpHosts = [...new Set(list.filter(x => !isFirstParty(x.host, site)).map(x => x.host))].sort();
+    s.tpHosts = [...new Set(list.filter(x => !isFirstParty(x.host, site)).map(x => x.host))].sort(); s.tpCanon = TP_CANON_V;
     s.drainer = findings.filter(f => f.level === "strong").map(f => ({ k: f.sig + "|" + f.where, detail: f.detail, where: f.where, sample: f.sample.slice(0, 160) }));
     s.medium = findings.filter(f => f.level === "medium").map(f => f.detail);
   }
@@ -1012,7 +1055,7 @@ function diff(p, n) {
   }
   if (p.ok?.cert && n.ok?.cert && n.cert.id !== p.cert.id && n.cert.issuer && !p.issuers.includes(n.cert.issuer)) A("issuer", "Certificate from a new CA", `${n.cert.issuer} issued a cert on ${n.cert.nb.slice(0, 10)} for ${n.cert.names.join(", ")} (previous CAs: ${p.issuers.join(", ")})`);
   if (p.ok?.web && n.ok?.web) {
-    const newH = (n.tpHosts || []).filter(h => !(p.tpHosts || []).includes(h));
+    const newH = (n.tpHosts || []).filter(h => !(p.tpHosts || []).includes(h) && !tpHostRecent(p, h, dayOf(n.at)));
     if (newH.length) A("tpHost", "New outside script host", newH.join(", "));
     // alert only on a hash not among the last TP_SEEN_MAX seen for that URL (CDN instances can serve a few variants)
     const tev = n._tpEv || {};
@@ -1020,8 +1063,9 @@ function diff(p, n) {
       if (!(p.tp && p.tp[u] && h && !volatileTp(u))) return false;
       const seen = p.tpSeen && Array.isArray(p.tpSeen[u]) ? p.tpSeen[u] : [p.tp[u]];
       if (seen.includes(h) || (tev[u] && tev[u].raw && seen.includes(tev[u].raw))) return false;
-      // a pre-tpSeen snapshot stored the raw hash of a script now hashed canonically: re-baseline once, no alert
-      if (!p.tpSeen && tev[u] && tev[u].raw) return false;
+      // a snapshot from before this canonical form (no tpSeen, or older TP_CANON_V) stored another hash of a
+      // script that is pure data now: re-baseline once, no alert. Code (no raw hash) is never re-baselined.
+      if ((!p.tpSeen || p.tpCanon !== TP_CANON_V) && tev[u] && tev[u].raw) return false;
       return true;
     }).map(([u]) => u);
     if (changed.length) {
@@ -1161,8 +1205,12 @@ async function cronRun(env, when, used) {
   const merged = { ...n }; for (const k of ["ns", "ds", "reg", "a", "cert", "web"]) if (!n.ok[k] && rec.snap?.ok?.[k]) { merged.ok[k] = true; if (k === "a") { merged.ips = rec.snap.ips; merged.asns = rec.snap.asns; merged.asnOf = rec.snap.asnOf; } else if (k === "web") { merged.tp = rec.snap.tp; merged.tpHosts = rec.snap.tpHosts; merged.drainer = rec.snap.drainer; } else if (k === "cert") { merged.cert = rec.snap.cert; merged.issuers = rec.snap.issuers; } else merged[k] = rec.snap[k]; }
   if (merged.issuers && rec.snap?.issuers) merged.issuers = [...new Set([...rec.snap.issuers, ...merged.issuers])].sort();
   if (merged.tpHosts && rec.snap?.tpHosts) merged.tpHosts = [...new Set(merged.tpHosts)].sort();
-  if (!n.ok.web && rec.snap?.ok?.web) merged.tpSize = rec.snap.tpSize;
+  if (!Array.isArray(n.tpHosts) && rec.snap?.ok?.web) merged.tpSize = rec.snap.tpSize;
   if (merged.ok.web) merged.tpSeen = tpSeenNext(rec.snap, merged);
+  // n.ok is shared with merged.ok (the loop above sets merged.ok.web = true on a failed fetch), so a fresh web
+  // read is told by n.tpHosts, which snapshot() sets only when the homepage loaded
+  if (!Array.isArray(n.tpHosts) && rec.snap?.ok?.web) { merged.tpCanon = rec.snap.tpCanon; merged.tpHostSeen = rec.snap.tpHostSeen; }
+  else if (Array.isArray(n.tpHosts)) merged.tpHostSeen = tpHostSeenNext(rec.snap, n.tpHosts, dayOf(n.at));
   { const ba = breachAlertFor(d, merged); if (ba) alerts.push(ba); } // deduped by its own key: sent once per domain per breach
   for (const a of alerts) if (a.type === "tpHash" && a.ev) await env.KV.put(a.evKey, JSON.stringify({ d, at: n.at, scripts: a.ev }), { expirationTtl: EV_TTL }).catch(e => console.log("evidence put failed", e && e.message));
   if (alerts.length) await alertChats(env, d, rec, alerts);
@@ -1191,6 +1239,16 @@ function tpSeenNext(prev, cur) {
   }
   return out;
 }
+const TP_HOST_DAYS = 7, TP_HOST_MAX = 40;
+const dayOf = t => Math.floor(t / 86400000);
+// script hosts seen per domain: { host: last day seen } for the last TP_HOST_DAYS days (legacy snapshot: its tpHosts)
+function tpHostSeenNext(prev, hosts, day) {
+  const o = {}, ps = prev && prev.tpHostSeen && typeof prev.tpHostSeen === "object" ? prev.tpHostSeen : Object.fromEntries(((prev && prev.tpHosts) || []).map(h => [h, day]));
+  for (const [h, d] of Object.entries(ps)) if (Number.isFinite(d) && day - d <= TP_HOST_DAYS) o[h] = d;
+  for (const h of hosts || []) o[h] = day;
+  return Object.fromEntries(Object.entries(o).sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).slice(0, TP_HOST_MAX).sort((a, b) => (a[0] < b[0] ? -1 : 1)));
+}
+function tpHostRecent(p, h, day) { const d = p.tpHostSeen && p.tpHostSeen[h]; return Number.isFinite(d) && day - d <= TP_HOST_DAYS; }
 function strip(s) { if (!s) return s; const { at, asnOf, resolverAsns, medium, ips, ips6, tpSize, ...rest } = s; return { ...rest, asns: s.asns }; }
 
 // ---------- bot ----------

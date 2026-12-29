@@ -529,8 +529,58 @@ def tp_flap(s):
     return s
 
 
+# ---------------------------------------------------------------- quiet benign third-party changes (2026-12-29)
+# 1. magiceden.us/__ENV.js (next-runtime-env, 215 B) fired "Third-party script content changed" again on 2026-12-29
+#    because its NEXT_PUBLIC_COMMIT_SHA value changes on every deploy. patches/tp_data.js hashes pure-data config
+#    scripts (only `window|self|globalThis.X = <JSON object/array>` statements, < 64 KB) by their shape: names, keys,
+#    types, plus URL origins, wallet addresses and code-looking strings kept exactly. Any code at all is still hashed
+#    byte for byte, so a config that turns into code alerts. The first run on a snapshot older than TP_CANON_V
+#    re-baselines a pure-data script once (never a code script).
+#    magiceden.us is NOT treated as first-party for magiceden.io: a sibling TLD can be owned by someone else or
+#    expire and be re-registered, and a takeover of a script host the site already loads is exactly what tpHash and
+#    tpHost exist to catch.
+# 2. tpHost: a script host the domain loaded in the last TP_HOST_DAYS days (A/B tests, consent banners, geo variants)
+#    does not alert again when it comes back. A host never seen before still alerts, and every fetched script is still
+#    scanned for drainer code. NS, DS, registry, registrar, ASN and certificate checks are unchanged.
+TP_DATA_JS = (pathlib.Path(__file__).resolve().parent / "tp_data.js").read_text()
+TP_V1_CANON = TP_CANON_FN[TP_CANON_FN.index("// small config scripts"):TP_CANON_FN.index("async function scriptHash")]
+TP_HOST_FN = r"""const TP_HOST_DAYS = 7, TP_HOST_MAX = 40;
+const dayOf = t => Math.floor(t / 86400000);
+// script hosts seen per domain: { host: last day seen } for the last TP_HOST_DAYS days (legacy snapshot: its tpHosts)
+function tpHostSeenNext(prev, hosts, day) {
+  const o = {}, ps = prev && prev.tpHostSeen && typeof prev.tpHostSeen === "object" ? prev.tpHostSeen : Object.fromEntries(((prev && prev.tpHosts) || []).map(h => [h, day]));
+  for (const [h, d] of Object.entries(ps)) if (Number.isFinite(d) && day - d <= TP_HOST_DAYS) o[h] = d;
+  for (const h of hosts || []) o[h] = day;
+  return Object.fromEntries(Object.entries(o).sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).slice(0, TP_HOST_MAX).sort((a, b) => (a[0] < b[0] ? -1 : 1)));
+}
+function tpHostRecent(p, h, day) { const d = p.tpHostSeen && p.tpHostSeen[h]; return Number.isFinite(d) && day - d <= TP_HOST_DAYS; }
+function strip(s) {"""
+
+def quiet(s):
+    s = rep(s, TP_V1_CANON, TP_DATA_JS, 1, "tp-data-canon")
+    s = rep(s, "      // a pre-tpSeen snapshot stored the raw hash of a script now hashed canonically: re-baseline once, no alert\n"
+               "      if (!p.tpSeen && tev[u] && tev[u].raw) return false;\n",
+               "      // a snapshot from before this canonical form (no tpSeen, or older TP_CANON_V) stored another hash of a\n"
+               "      // script that is pure data now: re-baseline once, no alert. Code (no raw hash) is never re-baselined.\n"
+               "      if ((!p.tpSeen || p.tpCanon !== TP_CANON_V) && tev[u] && tev[u].raw) return false;\n", 1, "tp-canon-rebase")
+    s = rep(s, "    const newH = (n.tpHosts || []).filter(h => !(p.tpHosts || []).includes(h));",
+               "    const newH = (n.tpHosts || []).filter(h => !(p.tpHosts || []).includes(h) && !tpHostRecent(p, h, dayOf(n.at)));", 1, "tp-host-recent")
+    s = rep(s, "    s.tpHosts = [...new Set(list.filter(x => !isFirstParty(x.host, site)).map(x => x.host))].sort();\n",
+               "    s.tpHosts = [...new Set(list.filter(x => !isFirstParty(x.host, site)).map(x => x.host))].sort(); s.tpCanon = TP_CANON_V;\n", 1, "tp-canon-tag")
+    s = rep(s, "  if (merged.ok.web) merged.tpSeen = tpSeenNext(rec.snap, merged);\n",
+               "  if (merged.ok.web) merged.tpSeen = tpSeenNext(rec.snap, merged);\n"
+               "  // n.ok is shared with merged.ok (the loop above sets merged.ok.web = true on a failed fetch), so a fresh web\n"
+               "  // read is told by n.tpHosts, which snapshot() sets only when the homepage loaded\n"
+               "  if (!Array.isArray(n.tpHosts) && rec.snap?.ok?.web) { merged.tpCanon = rec.snap.tpCanon; merged.tpHostSeen = rec.snap.tpHostSeen; }\n"
+               "  else if (Array.isArray(n.tpHosts)) merged.tpHostSeen = tpHostSeenNext(rec.snap, n.tpHosts, dayOf(n.at));\n", 1, "tp-merge")
+    s = rep(s, "  if (!n.ok.web && rec.snap?.ok?.web) merged.tpSize = rec.snap.tpSize;\n",
+               "  if (!Array.isArray(n.tpHosts) && rec.snap?.ok?.web) merged.tpSize = rec.snap.tpSize;\n", 1, "tp-size-keep")
+    s = rep(s, "function strip(s) {", TP_HOST_FN, 1, "tp-host-fn")
+    return s
+
+
 out_dir.mkdir(parents=True, exist_ok=True)
-for name, fn in (("frontwarden", lambda x: rename_scanner(breach_scanner(scanner(x)))), ("frontwarden-monitor", lambda x: tp_flap(cadence(owner_limit(rename_monitor(breach_monitor(monitor(x)))))))):
+for name, fn in (("frontwarden", lambda x: rename_scanner(breach_scanner(scanner(x)))), ("frontwarden-monitor", lambda x: quiet(tp_flap(cadence(owner_limit(rename_monitor(breach_monitor(monitor(x))))))))):
     s = (src_dir / name / "worker.js").read_text()
     o = fn(s)
     (out_dir / name).mkdir(parents=True, exist_ok=True)
