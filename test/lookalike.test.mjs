@@ -21,14 +21,20 @@ const loud = t => t.sent.filter(m => !m.disable_notification);
 const quiet = t => t.sent.filter(m => m.disable_notification);
 const cs = { "https://api.certspotter.com/v1/issuances?domain=froo.xyz&include_subdomains=true&expand=dns_names&expand=issuer": { body: JSON.stringify([{ id: "1", not_before: "2026-11-15T00:00:00Z", dns_names: [V], issuer: { friendly_name: "Let's Encrypt" } }]), headers: { "content-type": "application/json" } } };
 
-let W, SLOT;
-test.before(async () => { W = await loadWorker("frontwarden-monitor"); const vs = W.__t.lookalikes(D); const i = vs.indexOf(V); assert.ok(i >= 0); SLOT = Math.floor(i / 10); });
+let W, SLOT, RECHECK;
+// SLOT: a lookalike-rotation turn k that runs the DNS batch holding froo.xyz (every 3rd turn re-checks pages instead)
+test.before(async () => {
+  W = await loadWorker("frontwarden-monitor"); const vs = W.__t.lookalikes(D); const i = vs.indexOf(V); assert.ok(i >= 0);
+  const nb = Math.ceil(vs.length / 10), want = Math.floor(i / 10);
+  for (let k = 0; k < 200 && SLOT === undefined; k++) if (k % 3 !== 2 && (k - Math.floor((k + 1) / 3)) % nb === want) SLOT = k;
+  RECHECK = 2; assert.ok(SLOT !== undefined);
+});
 
-async function batch(KV, t, page, { exists = true, left } = {}) {
+async function batch(KV, t, page, { exists = true, left, k = SLOT, mode } = {}) {
   const pages = { ...cs }; if (page !== undefined) pages[`https://${V}/`] = page;
   globalThis.fetch = fakeNet({ ns: exists ? { [V]: ["ns1.spaceship.net."] } : {}, pages, telegram: t.telegram });
   const rec = JSON.parse(KV.m.get(`dom:${D}`));
-  return W.__t.lookalikeBatch(ENV(KV), D, rec, SLOT, left);
+  return W.__t.lookalikeBatch(ENV(KV), D, rec, k, left, mode);
 }
 const seed = (lk) => memKV({ doms: [D], [`dom:${D}`]: { chats: [1] }, ...(lk ? { [`lk:${D}`]: lk } : {}) });
 const lkOf = KV => JSON.parse(KV.m.get(`lk:${D}`));
@@ -124,5 +130,30 @@ test("the first pass (baseline) still sends nothing, and no page fetch happens w
   const KV2 = seed(firstPass()); const t2 = tgLog(); const log = [];
   await batch(KV2, t2, WALLET, { left: () => 3 });
   assert.equal(t2.sent.length, 0); assert.equal(lkOf(KV2).cls[V].c, "new", "deferred to a run with budget");
-  await batch(KV2, t2, WALLET); assert.equal(loud(t2).length, 1);
+  assert.deepEqual(JSON.parse(KV2.m.get("lk:due")), [D], "queued for the next run");
+  const r = await batch(KV2, t2, WALLET, { k: 0, mode: "due" });
+  assert.equal(r.mode, "new-check"); assert.equal(loud(t2).length, 1);
+  assert.deepEqual(JSON.parse(KV2.m.get("lk:due")), [], "dequeued once checked");
+});
+
+test("every 3rd lookalike turn re-checks known pages without a DNS batch; no batch index is ever skipped", async () => {
+  const KV = seed({ known: { [V]: 1798534227476 }, passes: 1, seen: [0, 1, 2, 3, 4, 5, 6, 7], cls: { [V]: { c: "parked", why: ["for sale"], at: 1, since: 1 } } }); const t = tgLog();
+  const r = await batch(KV, t, WALLET, { k: RECHECK, exists: false });
+  assert.equal(r.mode, "recheck"); assert.match(r.pages, /froo\.xyz:suspicious/);
+  assert.equal(loud(t).length, 1); assert.match(loud(t)[0].text, /turned suspicious/);
+  const nb = Math.ceil(W.__t.lookalikes(D).length / 10); const seen = new Set();
+  for (let k = 0; k < 3 * nb; k++) if (k % 3 !== 2) seen.add((k - Math.floor((k + 1) / 3)) % nb);
+  assert.equal(seen.size, nb);
+});
+
+test("cron: a queued new lookalike is checked on the next run, alarms if suspicious, and stays under 50 subrequests", async () => {
+  const KV = memKV({ doms: [D], [`dom:${D}`]: { chats: [1], snap: { d: D, site: D, zone: D, at: 1, ok: { ns: true }, ns: ["ns1.example."] } },
+    [`lk:${D}`]: { known: { [V]: 1 }, passes: 1, seen: [], cls: { [V]: { c: "new", at: 0 } } }, "lk:due": [D] });
+  const t = tgLog(); const log = [];
+  globalThis.fetch = fakeNet({ ns: { [D]: ["ns1.example."], [V]: ["ns1.spaceship.net."] }, pages: { ...cs, [`https://${V}/`]: WALLET, [`https://${D}/`]: "<html>ok</html>" }, telegram: t.telegram, log });
+  const r = await W.__t.cron(ENV(KV), Date.UTC(2026, 11, 29, 11, 0));
+  assert.equal(r.lk.mode, "new-check"); assert.ok(r.subreq < 50, `subrequests ${r.subreq}`);
+  const lkMsgs = loud(t).filter(m => /lookalike/i.test(m.text)); // the snapshot of faroo.xyz itself may alert on its own (fake net)
+  assert.equal(lkMsgs.length, 1, loud(t).map(m => m.text.slice(0, 80)).join(" || ")); assert.match(lkMsgs[0].text, /New lookalike domain with phishing signs/);
+  assert.deepEqual(JSON.parse(KV.m.get("lk:due")), []);
 });

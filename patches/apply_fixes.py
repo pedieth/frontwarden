@@ -594,6 +594,13 @@ def lk_classify(s):
     s = s[:a] + LK_JS + "\n" + s[b:]
     s = rep(s, "lkr = rec2 ? await lookalikeBatch(env, d2, rec2, Math.floor(slot / doms.length)) : null;",
                "lkr = rec2 ? await lookalikeBatch(env, d2, rec2, Math.floor(slot / doms.length), () => SUBREQ_CAP - 1 - used()) : null;", 1, "lk-budget")
+    # a newly found lookalike waiting for its first page check is served first, on the next run (page checks cost
+    # <= lkCost, less than LK_RESERVE, so they also run when a DNS batch would not fit)
+    s = rep(s, "  if (used() + LK_RESERVE <= SUBREQ_CAP) { const rec2 = d2 === d ? rec",
+               "  const lkd = (await getJ(env, \"lk:due\", [])).filter(x => doms.includes(x)); const recD = lkd.length ? await getJ(env, \"dom:\" + lkd[0]) : null;\n"
+               "  if (lkd.length && !(recD && recD.chats && recD.chats.length)) await lkDue(env, lkd[0], false);\n"
+               "  if (recD && recD.chats && recD.chats.length && SUBREQ_CAP - 1 - used() >= lkCost(recD)) lkr = await lookalikeBatch(env, lkd[0], recD, 0, () => SUBREQ_CAP - 1 - used(), \"due\");\n"
+               "  else if (used() + LK_RESERVE <= SUBREQ_CAP) { const rec2 = d2 === d ? rec", 1, "lk-due")
     return s
 
 

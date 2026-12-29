@@ -1237,28 +1237,51 @@ async function lkCheck(env, d, rec, v, prev, left) {
   return next;
 }
 // ---------- lookalike batch ----------
-async function lookalikeBatch(env, d, rec, slot, left = () => 99) {
+// The lookalike step of a run has ~10-15 subrequests left after the probes and the full snapshot, so page checks get
+// their own runs instead of only leftovers: (1) a domain with a newly found lookalike waiting for its first check
+// (KV lk:due) is served first, on the next run; (2) every LK_RECHECK_EVERY-th turn of a domain in the lookalike
+// rotation re-checks its known lookalikes (oldest first) instead of a DNS batch; (3) any budget left after a DNS
+// batch is used for checks too. The DNS batch index counts only batch turns, so no batch is ever skipped.
+const LK_RECHECK_EVERY = 3;
+function lkCost(rec) { return 6 + 2 * ((rec && rec.chats && rec.chats.length) || 1); } // up to 5 fetches, a cert lookup, a message (+ hook) per chat
+async function lookalikeChecks(env, d, rec, lk, left, max = LK_CHECKS) {
+  lk.cls = lk.cls || {};
+  const rank = v => (lk.cls[v] && lk.cls[v].c === "new" ? 0 : lk.cls[v] ? 2 : 1);
+  const order = Object.keys(lk.known || {}).sort((a, c) => rank(a) - rank(c) || ((lk.cls[a] && lk.cls[a].at) || 0) - ((lk.cls[c] && lk.cls[c].at) || 0) || (a < c ? -1 : 1));
+  const checked = []; let n = 0;
+  for (const v of order) {
+    if (rank(v) !== 0 && n >= max) break; if (left() < lkCost(rec)) break;
+    const r = await lkCheck(env, d, rec, v, lk.cls[v], left); if (!r) break;
+    lk.cls[v] = r; n++; checked.push(v + ":" + r.c);
+  }
+  for (const v of Object.keys(lk.cls)) if (!lk.known[v]) delete lk.cls[v];
+  return checked;
+}
+const lkHasNew = lk => Object.values((lk && lk.cls) || {}).some(x => x && x.c === "new");
+async function lkDue(env, d, add) {
+  const due = await getJ(env, "lk:due", []); const has = due.includes(d);
+  if (add && !has) await putJ(env, "lk:due", [...due, d]); else if (!add && has) await putJ(env, "lk:due", due.filter(x => x !== d));
+}
+// k: how many times this domain has had the lookalike step (floor(slot / number of watched domains))
+async function lookalikeBatch(env, d, rec, k, left = () => 99, mode = "auto") {
   const vars = lookalikes(apex(d)); if (!vars.length) return;
-  const nb = Math.ceil(vars.length / LK_BATCH); const b = slot % nb;
-  const batch = vars.slice(b * LK_BATCH, (b + 1) * LK_BATCH);
   const lk = await getJ(env, "lk:" + d, { known: {}, passes: 0, seen: [] }); lk.seen = lk.seen || []; lk.cls = lk.cls || {};
+  if (mode === "due" || (mode === "auto" && k % LK_RECHECK_EVERY === LK_RECHECK_EVERY - 1 && Object.keys(lk.known).length)) {
+    const checked = await lookalikeChecks(env, d, rec, lk, left, mode === "due" ? 0 : LK_CHECKS);
+    if (checked.length) await putJ(env, "lk:" + d, lk);
+    if (mode === "due" && !lkHasNew(lk)) await lkDue(env, d, false);
+    return { mode: mode === "due" ? "new-check" : "recheck", pages: checked.join(" ") };
+  }
+  const nb = Math.ceil(vars.length / LK_BATCH); const m = k - Math.floor((k + 1) / LK_RECHECK_EVERY); const b = m % nb;
+  const batch = vars.slice(b * LK_BATCH, (b + 1) * LK_BATCH);
   const res = await Promise.all(batch.map(async v => [v, await domainExists(v)]));
   const fresh = res.filter(([v, e]) => e === true && !lk.known[v]).map(([v]) => v);
   let changed = false;
   for (const v of fresh) { lk.known[v] = Date.now(); changed = true; if (lk.passes >= 1) lk.cls[v] = { c: "new", at: 0 }; }
   if (lk.passes < 1) { if (!lk.seen.includes(b)) { lk.seen.push(b); changed = true; } if (lk.seen.length >= nb) { lk.passes = 1; changed = true; } }
-  // classify: new finds first, then never-checked, then the longest unchecked; only with this run's leftover budget
-  const rank = v => (lk.cls[v] && lk.cls[v].c === "new" ? 0 : lk.cls[v] ? 2 : 1);
-  const order = Object.keys(lk.known).sort((a, c) => rank(a) - rank(c) || ((lk.cls[a] && lk.cls[a].at) || 0) - ((lk.cls[c] && lk.cls[c].at) || 0) || (a < c ? -1 : 1));
-  const cost = 6 + 2 * rec.chats.length; // up to 5 page/script fetches, a cert lookup, a message (+ hook) per chat
-  const checked = []; let n = 0;
-  for (const v of order) {
-    if (rank(v) !== 0 && n >= LK_CHECKS) break; if (left() < cost) break;
-    const r = await lkCheck(env, d, rec, v, lk.cls[v], left); if (!r) break;
-    lk.cls[v] = r; changed = true; n++; checked.push(v + ":" + r.c);
-  }
-  for (const v of Object.keys(lk.cls)) if (!lk.known[v]) delete lk.cls[v];
+  const checked = await lookalikeChecks(env, d, rec, lk, left); if (checked.length) changed = true;
   if (changed) await putJ(env, "lk:" + d, lk);
+  if (lkHasNew(lk)) await lkDue(env, d, true); // no budget left this run: the next run checks it first
   return { batch: b + 1 + "/" + nb, checked: res.map(([v, e]) => v + ":" + e).join(" "), fresh, pages: checked.join(" ") };
 }
 
@@ -1346,7 +1369,10 @@ async function cronRun(env, when, used) {
   // 3. lookalikes: separate domain in rotation, only if the subrequest budget still allows a batch
   const d2 = doms[(slot + Math.floor(doms.length / 2)) % doms.length];
   let lkr = null;
-  if (used() + LK_RESERVE <= SUBREQ_CAP) { const rec2 = d2 === d ? rec : await getJ(env, "dom:" + d2); lkr = rec2 ? await lookalikeBatch(env, d2, rec2, Math.floor(slot / doms.length), () => SUBREQ_CAP - 1 - used()) : null; }
+  const lkd = (await getJ(env, "lk:due", [])).filter(x => doms.includes(x)); const recD = lkd.length ? await getJ(env, "dom:" + lkd[0]) : null;
+  if (lkd.length && !(recD && recD.chats && recD.chats.length)) await lkDue(env, lkd[0], false);
+  if (recD && recD.chats && recD.chats.length && SUBREQ_CAP - 1 - used() >= lkCost(recD)) lkr = await lookalikeBatch(env, lkd[0], recD, 0, () => SUBREQ_CAP - 1 - used(), "due");
+  else if (used() + LK_RESERVE <= SUBREQ_CAP) { const rec2 = d2 === d ? rec : await getJ(env, "dom:" + d2); lkr = rec2 ? await lookalikeBatch(env, d2, rec2, Math.floor(slot / doms.length), () => SUBREQ_CAP - 1 - used()) : null; }
   else lkr = "skipped: subrequest budget";
   return { d, alerts: alerts.map(a => a.type), wrote: !!(material || pn), changedKeys, lookalikes: d2, lk: lkr, probe, subreq: used() };
 }
