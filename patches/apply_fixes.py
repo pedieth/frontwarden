@@ -579,8 +579,26 @@ def quiet(s):
     return s
 
 
+# ---------------------------------------------------------------- lookalike classification (2026-12-29)
+# froo.xyz (a lookalike of faroo.xyz) fired the full "New lookalike domain ... Report it to MetaMask, SEAL 911" alert
+# on 2026-12-29 while it was only a spaceship.com "for sale" page. patches/lookalike_classify.js fetches each
+# lookalike's homepage and classifies it: only suspicious ones (wallet-connect/drainer code, seed-phrase form,
+# drainer-style redirect, MetaMask list, brand copy) get the full alert; parked / empty / unrelated / no-site ones get
+# one silent line and are re-checked in rotation with the run's leftover subrequests, alarming if they turn
+# suspicious. Lookalikes known before this change are classified silently the first time.
+LK_JS = (pathlib.Path(__file__).resolve().parent / "lookalike_classify.js").read_text()
+def lk_classify(s):
+    a = s.index("// ---------- lookalike batch ----------\n"); b = s.index("// ---------- registrar breach: one alert per domain per breach")
+    old = s[a:b]
+    if "lookalikeBatch(env, d, rec, slot) {" not in old or "now exists${nbf" not in old: raise SystemExit("anchor lk-batch did not match")
+    s = s[:a] + LK_JS + "\n" + s[b:]
+    s = rep(s, "lkr = rec2 ? await lookalikeBatch(env, d2, rec2, Math.floor(slot / doms.length)) : null;",
+               "lkr = rec2 ? await lookalikeBatch(env, d2, rec2, Math.floor(slot / doms.length), () => SUBREQ_CAP - 1 - used()) : null;", 1, "lk-budget")
+    return s
+
+
 out_dir.mkdir(parents=True, exist_ok=True)
-for name, fn in (("frontwarden", lambda x: rename_scanner(breach_scanner(scanner(x)))), ("frontwarden-monitor", lambda x: quiet(tp_flap(cadence(owner_limit(rename_monitor(breach_monitor(monitor(x))))))))):
+for name, fn in (("frontwarden", lambda x: rename_scanner(breach_scanner(scanner(x)))), ("frontwarden-monitor", lambda x: lk_classify(quiet(tp_flap(cadence(owner_limit(rename_monitor(breach_monitor(monitor(x)))))))))):
     s = (src_dir / name / "worker.js").read_text()
     o = fn(s)
     (out_dir / name).mkdir(parents=True, exist_ok=True)
